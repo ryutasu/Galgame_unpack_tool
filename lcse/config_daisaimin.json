@@ -1,0 +1,19 @@
+{
+  "games": ["大催眠"],
+  "engine": "LC-ScriptEngine / Nexton LikeC (.SNX)",
+  "note": "脚本格式：u32 指令数 + u32 文本区长度 + 指令×12 + 文本区。台词串 = 说话人 + 0x01 + 正文 + 0x02 0x03。选项 = 0x0D 93（ChoiceMenuReady）之前 push 的字符串。",
+  "notes": {
+    "__MAINSTREAM": "主线入口：按顺序调用各章",
+    "_ROOT": "章节调度与结局选择",
+    "DAYCOUNT": "每日行动选择菜单（15 天 × 9 项）",
+    "_TITLE": "标题画面",
+    "_STAFF01": "制作人员表",
+    "_STAFF02": "制作人员表",
+    "_EPISODESELECT": "章节选择",
+    "INIT": "初始化",
+    "SAIMIN": "催眠演出定义",
+    "SAIMIN_NOMSG": "催眠演出（无文字）",
+    "ANJI_ON": "按键提示 ON",
+    "ANJI_OFF": "按键提示 OFF"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "game": "3つの催眠",
+  "engine": "Majiro (.mjo)",
+  "note": "本作专用配置。脚本 tool/majiro/extract.py 不含任何本作专有数据；换游戏另写 config_<slug>.json。chapters 只给文件名与顺序——游戏里没有章节标题字符串，不臆造标题，输出就用文件名。",
+  "chapters": [
+    "three",
+    "three01",
+    "three02",
+    "three03",
+    "three04",
+    "three05",
+    "three06",
+    "three07",
+    "three08",
+    "three09",
+    "three10"
+  ],
+  "functions": {
+    "0xA4EB1E4C": "image",
+    "0xDF76BD93": "sprite",
+    "0xD334BA75": "bgm",
+    "0x979D1F16": "bgm_stop",
+    "0x5F271E74": "wait",
+    "0x718EF651": "script",
+    "0xF18B54CD": "chapter"
+  },
+  "functions_note": "syscall 哈希 → 语义，由调用形态与参数字符串反推（image=背景/CG，sprite=立绘，bgm=音乐，script=章节跳转，chapter=场景标记）。换游戏需重新推断。"
+}

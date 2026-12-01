@@ -1,0 +1,23 @@
+{
+  "games": ["サイミンＺ"],
+  "engine": "DxLib MED (MDE0) / Fudegaki",
+  "note": "脚本本体加密：从 0x10 起 data[i] += key[i % len(key)]，i 为文件绝对偏移。key 取自 SAIMINZ.EXE 里的字符串，属于游戏数据，不进脚本。",
+  "key": "saiminz201411",
+  "notes": {
+    "_START": "启动入口：依次调用 LOGO / 警告 / 标题",
+    "_SYSTEM": "系统规则表（TW_SAMPLE_TYPE、音量旋钮、配置等）",
+    "_SYS_MES": "系统消息文本（确认框）",
+    "_SYS_DEF": "系统定义",
+    "_DEF": "默认定义表",
+    "_VIEW": "回想/鉴赏窗口布局",
+    "_MAP": "地图定义",
+    "_MANPU": "漫画符号（汗、怒等）定义",
+    "_SPRSET": "精灵集定义",
+    "FLOW": "流程跳转表",
+    "SPECIAL": "章节跳转表",
+    "STITLE": "标题画面",
+    "DAYCOUNT": "每日行动选择菜单（15 天 × 9 项）",
+    "_ROOT": "主线调度：章节与结局选择",
+    "_TITLE": "章节选择菜单"
+  }
+}

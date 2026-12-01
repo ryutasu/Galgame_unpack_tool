@@ -1,0 +1,21 @@
+{
+  "games": ["操心術０", "操心術∞"],
+  "engine": "BGI / Ethornell BurikoCompiledScriptVer1.00",
+  "note": "操心術０/∞ 共用的命名与注释约定。脚本 bgi_bcs.py 不含任何本作专有数据，换游戏另写一份 config_<slug>.json。",
+  "entry_name": "main",
+  "flow_prefix": "flow_",
+  "scene_pattern": "^(ep|s)(\\d)([a-z]*)_(\\d+)([a-z]*)$",
+  "scene_pattern_note": "场景脚本命名：S1_010 / S1_130a / EP1_020 …（5 组：前缀、章号、路线、序号、后缀）。不填则不分组，按文件名排序。",
+  "extra_targets": ["end", "badend", "chaptereyecatch"],
+  "extra_targets_note": "不属于场景文件、但会出现在流程跳转里的目标名。",
+  "notes": {
+    "main": "章节总入口，依次调用各章 flow 脚本",
+    "avgsystem": "引擎系统脚本（菜单、文字速度、立绘位置等），文本多为 UI 参数",
+    "chaptereyecatch": "章节标题演出，无剧情文本",
+    "setupforgallery": "回想（Gallery）模式标题表，非剧情正文",
+    "makerlogo": "厂商 LOGO 演出，无剧情文本",
+    "ep_end": "结局标签定义，无剧情文本",
+    "appendixchapter": "附录章流程表",
+    "lastchapter": "最终章流程表"
+  }
+}
