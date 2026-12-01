@@ -8,13 +8,20 @@ BGI (Buriko General Interpreter / Ethornell) 编译脚本解包器
 文件结构
     0x00  0x1C   magic "BurikoCompiledScriptVer1.00\\0"
     0x1C  u32    header_size   -> 代码区起点 = 0x1C + header_size
-    代码区       u32 指令流，指令结尾 0xF9 0xF4
+    代码区       dword 记录流，结尾 0xF9 0xF4
     字符串池     CP932 明文，\\0 结尾
 
-指令
-    0x7F <str> <line>   行号信息（<str> = 字符串池基址，<line> = 源码行号）
-    0x03 <str>          引用字符串池中的一个字符串
-    0xF9 0xF4           代码区结束 / 字符串池开始
+记录
+    0x7F <池基址> <行号>   行号信息（3 个 dword）
+    0x03 <字符串偏移>      引用字符串池中的一个字符串（2 个 dword）
+    0xF9 0xF4              代码区结束 / 字符串池开始
+
+选项
+    菜单块模板（各作一致）：
+        每项  10 0 04 0x20 11 2 4 03 <选项文本> 09 2
+        收尾  3F 2 0x160
+    bgi_vm 只做结构识别：列出菜单、选项、菜单后的场景/跳转候选。
+    真正的分支语义在加密的 DSC 系统程序（scrslct._bp 等）里，见 README。
 
 台词还原
     每条正文都是「push 说话人名 → push 正文 → call message」，同一个名字会被
@@ -48,6 +55,8 @@ import os
 import re
 import struct
 import sys
+
+import bgi_vm
 
 MAGIC = b"BurikoCompiledScriptVer1.00\x00"
 OP_LINE = 0x7F
@@ -323,14 +332,9 @@ def slug(key):
 def build_flow(entries_map):
     """按「指令流引用顺序」还原流程（含选择肢），带源码行号。
 
-    早期版本是拿字符串池顺序平铺的，分支完全看不出来——池里选项文本和场景名
-    混在一条链上，还会把流程里没走到的串也列进去。改用 refs（代码顺序）后：
-
-      * 同一行连续出现多个文本      = 一次选择（选项组）
-      * 选择之后不同行上的场景调用  = 可能的分支
-
-    BGI 的条件跳转指令没有解码，所以只能给出「选择之后有哪些分支」，
-    不能断定「哪个选项走哪条」——那需要完整指令流解码。
+    同一行连续出现多个文本 = 一次选择（选项组）；选择之后不同行上的场景调用
+    原来只能算可能的分支。现在再把菜单的 dispatch 挂到選択肢行上，直接给出
+    「第 n 项 → 目标行 → 场景」；场景调用行也会反向标注来自哪个选项。
     """
     names = [n for n in entries_map
              if n == CFG["entry_name"] or n.startswith(CFG["flow_prefix"])]
@@ -365,13 +369,23 @@ def build_flow(entries_map):
                 elif (text.lower() in known or text.lower() in extra
                       or text.lower().startswith(prefix)):
                     rows.append({"line": line, "kind": "call", "text": [text]})
+        # 把选项块的目标挂到对应的「選択肢」行上
+        targets = {}
+        for m in bgi_vm.find_menus(info):
+            acts = bgi_vm.option_actions(info, m, known | extra)
+            if acts:
+                targets[m["line"]] = acts
+        for row in rows:
+            if row["kind"] in ("choice", "prompt") and row["line"] in targets:
+                row["targets"] = targets[row["line"]]
         if rows:
             out.append((name, rows))
     return out
 
 
 def build_md(entries, flows, outdir, n_uniq=0, titles=None,
-             game="", project=""):
+             game="", project="", menus=None, sources=None,
+             body_inserts=None):
     """entries: [(name, script)]"""
     titles = titles or {}
     groups = {}
@@ -406,22 +420,129 @@ def build_md(entries, flows, outdir, n_uniq=0, titles=None,
     md.append('<a id="structure"></a>\n')
     md.append("## 章节结构（由 flow 脚本还原）\n")
     md.append("`main` 是总入口，按顺序调用各章的 `flow_*` 脚本。下表按**指令流引用顺序**"
-              "列出（`L` = 源码行号）：同一行出现多个文本就是一次选择，"
-              "选择之后不同行上的场景调用即可能的分支。\n")
-    md.append("> BGI 的条件跳转没有解码，只能看出「有哪些分支」，"
-              "**看不出哪个选项走哪条**；要还原得先解出跳转指令。\n")
+              "列出（`L` = 源码行号）：`【选项】`行下面展开每个选项的目标行/场景，"
+              "目标行本身标 `【选项 N 目标】`，dispatch 行单独标出。\n")
+    flow_sources = {}
+    for sname, rows in flows:
+        for r in rows:
+            for a in r.get("targets", []):
+                for _, sc in a["scenes"]:
+                    flow_sources.setdefault(sc.lower(), []).append(
+                        (sname, a["index"], a["text"]))
     for name, rows in flows:
+        line_map = {}
+
+        def ent(ln):
+            return line_map.setdefault(ln, {})
+
+        for r in rows:
+            ln = r["line"]
+            if ln is None:
+                continue
+            d = ent(ln)
+            if r["kind"] == "call":
+                d.setdefault("calls", []).append(r["text"][0])
+            elif r["kind"] == "prompt":
+                d["prompt"] = r["text"]
+            else:
+                d.setdefault("choice", r["text"])
+        for m in menus.get(name, []):
+            acts = m.get("actions") or []
+            d = ent(m["line"])
+            d["menu"] = m
+            if not acts:
+                continue
+            dl = acts[0].get("dispatch_line")
+            if dl:
+                ent(dl)["dispatch"] = True
+            for a in acts:
+                if a["line"]:
+                    ent(a["line"]).setdefault("targets", []).append((m, a))
         md.append(f"**{name}**\n")
         md.append("```text")
-        for r in rows:
-            ln = r["line"] or "--"
-            if r["kind"] == "prompt":
-                md.append("L%-4s 提示    %s" % (ln, " ／ ".join(r["text"])))
-            elif r["kind"] == "choice":
-                md.append("L%-4s 選択肢  %s" % (ln, " ／ ".join(r["text"])))
-            else:
-                md.append("L%-4s %s" % (ln, r["text"][0]))
+        for ln in sorted(line_map):
+            d = line_map[ln]
+            lab = "L%-4s" % ln
+            if d.get("menu"):
+                m = d["menu"]
+                md.append("%s 【选项】%s" % (
+                    lab, " ／ ".join(t for _, t in m["opts"])))
+                for a in m.get("actions") or []:
+                    hint = a.get("hint") or ""
+                    tail = ""
+                    if a["scenes"] and not (
+                            len(a["scenes"]) == 1
+                            and a["scenes"][0][0] == a["line"]):
+                        tail = " → " + " ／ ".join(
+                            "%s（L%d）" % (s, l2) for l2, s in a["scenes"])
+                    md.append("         %d. %s → L%s%s%s" % (
+                        a["index"], a["text"], a["line"] or "?",
+                        ("（%s）" % hint) if hint else "", tail))
+                continue
+            if d.get("prompt"):
+                md.append("%s 提示    %s" % (lab, " ／ ".join(d["prompt"])))
+            elif d.get("choice"):
+                md.append("%s 選択肢  %s" % (lab, " ／ ".join(d["choice"])))
+            if d.get("dispatch"):
+                md.append("%s 【dispatch】比较选项结果并跳转" % lab)
+            if d.get("targets"):
+                names = "、".join("选项 %d（%s）" % (a["index"], a["text"])
+                                 for _, a in d["targets"])
+                if d.get("calls"):
+                    body = " ／ ".join(d["calls"])
+                else:
+                    body = d["targets"][0][1].get("hint") or ""
+                md.append("%s 【%s 目标】%s" % (lab, names, body or "—"))
+            elif d.get("calls"):
+                src = flow_sources.get(d["calls"][0].lower())
+                note = ""
+                if src:
+                    note = "   ← 选项 %s" % "、".join(
+                        "%d（%s）" % (i, t) for _, i, t in src[:2])
+                md.append("%s %s%s" % (lab, " ／ ".join(d["calls"]), note))
         md.append("```\n")
+
+    # ---------- 选项块（结构识别） ----------
+    if menus:
+        md.append('<a id="menus"></a>\n')
+        md.append("## 选项与跳转\n")
+        md.append("每张表读作一条链：\n")
+        md.append("- **选择点行**：选项文本所在的源码行（`L21`）")
+        md.append("- **dispatch 行**：引擎比较选择结果、执行跳转的源码行（`L38`）")
+        md.append("- **跳转偏移 / 跳转行**：编译后的目标地址，以及它对应的源码行")
+        md.append("- **场景（行）**：该路径随后调用的场景脚本及源码行\n")
+        md.append("> `L` 是编译时写入的源码行号；`.bcs` 里没有源码文本，"
+                  "括号里的内容由工具按记录还原（调用场景 / 写变量 / 跳转）。\n")
+        for name in sorted(menus):
+            for idx, m in enumerate(menus[name], 1):
+                md.append(f"### {name}　选择点 {idx}\n")
+                if "actions" not in m:
+                    md.append(f"- 选择点行：L{m['line']}")
+                    md.append("- dispatch：未识别，只能给候选")
+                    md.append("- 菜单后场景候选：%s" % (
+                        " ／ ".join("L%d %s" % (ln, s)
+                                   for ln, s in m["scenes"]) or "—"))
+                    md.append("")
+                    continue
+                dline = m["actions"][0].get("dispatch_line")
+                opts = " / ".join(t for _, t in m["opts"])
+                md.append(f"- 选择点行：L{m['line']}（选项：{opts}）　·　"
+                          f"dispatch 行：L{dline if dline else '?'}"
+                          f"（比较选项结果并跳转）\n")
+                md.append("| # | 选项 | 跳转偏移 | 跳转行（内容） | 场景（行） | 写入 |")
+                md.append("|--:|---|---|--:|---|---|")
+                for a in m["actions"]:
+                    toff = "0x%X" % a["target"] if a["target"] is not None else "—"
+                    scene = " ／ ".join("%s（L%d）" % (s, ln)
+                                       for ln, s in a["scenes"]) or "—"
+                    act = " ／ ".join("0x%X=%d" % (var, val)
+                                     for var, val in a["writes"]) or "—"
+                    hint = a.get("hint") or ""
+                    lcell = ("L%d（%s）" % (a["line"], hint) if hint
+                             else ("L%d" % a["line"] if a["line"] else "—"))
+                    md.append("| %d | %s | %s | %s | %s | %s |" % (
+                        a["index"], a["text"], toff, lcell, scene, act))
+                md.append("")
 
     # ---------- 章节目录 ----------
     md.append('<a id="toc"></a>\n')
@@ -456,10 +577,23 @@ def build_md(entries, flows, outdir, n_uniq=0, titles=None,
         for name, script in groups[k]:
             t = title_of(name)
             head = f"{name}　{t}" if t else name
+            for flow_name, mline, opts, dline in (
+                    body_inserts or {}).get(name.lower(), []):
+                md.append(f"#### 【选项出现】{flow_name} L{mline}\n")
+                for o in opts:
+                    md.append("- %d. %s → %s%s" % (
+                        o["index"], o["text"], o["links"],
+                        ("　" + o["note"]) if o.get("note") else ""))
+                md.append("> dispatch 行 L%s；选择后进入对应目标场景。\n"
+                          % (dline or "?"))
             md.append(f'<a id="{name}"></a>\n')
             md.append(f"### {head}\n")
             note = note_of(name)
             sub = [f"{len(script)} 行", f"[完整报告]({name}.txt)", "[↑ 目录](#toc)"]
+            src = (sources or {}).get(name.lower())
+            if src:
+                sub.insert(0, "来自 " + "、".join(
+                    "%s L%d 选项 %d（%s）" % x for x in src[:2]))
             if note:
                 sub.insert(0, note)
             md.append("　·　".join(sub) + "\n")
@@ -579,6 +713,136 @@ def main(argv=None):
                             f"{visible(decode(raw))}\n")
 
     flows = build_flow(infos)
+    # ---------- 选项块（结构识别）----------
+    known = {n.lower() for n in infos} | {t.lower()
+                                          for t in CFG["extra_targets"]}
+    menus = {}
+    flow_rows = []
+    cond_rows = []
+    scene_sources = {}
+    for name, info in infos.items():
+        ms = bgi_vm.find_menus(info)
+        if not ms:
+            continue
+        conds = bgi_vm.flag_conditions(info)
+        for var, val, tgt, ln in conds:
+            line, start, end = bgi_vm.line_of(info, tgt)
+            scenes = bgi_vm.scan_range(info, start, end,
+                                       known)["scenes"] if start is not None else []
+            cond_rows.append((name, var, val, ln,
+                              " ／ ".join(s for _, s in scenes)))
+        items = []
+        for m in ms:
+            acts = bgi_vm.option_actions(info, m, known)
+            if acts:
+                items.append({"line": m["line"], "opts": m["opts"],
+                              "actions": acts})
+                for a in acts:
+                    for _, sc in a["scenes"]:
+                        scene_sources.setdefault(sc.lower(), []).append(
+                            (name, m["line"], a["index"], a["text"]))
+                    if a["scenes"]:
+                        scene_line = a["scenes"][0][0]
+                        scene_name = " ／ ".join(s for _, s in a["scenes"])
+                    else:
+                        scene_line = "—"
+                        scene_name = "—"
+                    action = " ／ ".join("0x%X=%d" % (var, val)
+                                        for var, val in a["writes"]) or "—"
+                    hint = a.get("hint") or ""
+                    flow_rows.append((name, m["line"],
+                                      a.get("dispatch_line") or "—",
+                                      a["index"], a["text"],
+                                      "0x%X" % a["target"] if a["target"]
+                                      is not None else "—",
+                                      a["line"] or "—", hint or "—",
+                                      scene_line, scene_name, action))
+                continue
+            # 没有 dispatch：退回「候选」模式
+            t = bgi_vm.menu_targets(info, m, known)
+            items.append({"line": m["line"], "opts": m["opts"],
+                          "scenes": t["scenes"], "jumps": t["jumps"]})
+            scenes = " ／ ".join("L%d %s" % (ln, s) for ln, s in t["scenes"])
+            for n, (_, text) in enumerate(m["opts"], 1):
+                flow_rows.append((name, m["line"], "—", n, text, "—", "—",
+                                  "—", "—", scenes or "—",
+                                  "（未识别 dispatch）"))
+        menus[name] = items
+    # 把选项块插到正文里：锚点是第一个可解析的目标场景
+    flow_names = {n for n, _ in flows}
+    scene_names = {n.lower() for n in infos}
+    rows_by_flow = {n: rows for n, rows in flows}
+
+    def first_scene(fname, depth=0):
+        if depth > 3:
+            return None
+        for r in rows_by_flow.get(fname, []):
+            if r["kind"] != "call":
+                continue
+            t = r["text"][0].lower()
+            if t in flow_names:
+                hit = first_scene(t, depth + 1)
+                if hit:
+                    return hit
+            elif t in scene_names:
+                return t
+        return None
+
+    body_inserts = {}
+    for name, items in menus.items():
+        for it in items:
+            acts = it.get("actions")
+            if not acts:
+                continue
+            anchor = None
+            for a in acts:
+                for _, sc in a["scenes"]:
+                    sl = sc.lower()
+                    if sl in flow_names:
+                        anchor = first_scene(sl)
+                    elif sl in scene_names:
+                        anchor = sl
+                    if anchor:
+                        break
+                if anchor:
+                    break
+            if not anchor:
+                continue
+            opts = []
+            for a in acts:
+                parts = []
+                for _, sc in a["scenes"]:
+                    sl = sc.lower()
+                    if sl in flow_names:
+                        fs = first_scene(sl)
+                        parts.append("[%s → %s](#%s)" % (sc, fs, fs)
+                                     if fs else sc)
+                    elif sl in scene_names:
+                        parts.append("[%s](#%s)" % (sc, sl))
+                    else:
+                        parts.append(sc)
+                note = ""
+                if a.get("line"):
+                    note = "目标行 L%d" % a["line"]
+                    if a.get("hint"):
+                        note += "（%s）" % a["hint"]
+                opts.append({"index": a["index"], "text": a["text"],
+                             "links": " ／ ".join(parts) or "—",
+                             "note": note})
+            body_inserts.setdefault(anchor, []).append(
+                (name, it["line"], opts, acts[0].get("dispatch_line")))
+    flowp = os.path.join(outdir, "_flow.tsv")
+    with open(flowp, "w", encoding="utf-8", newline="\r\n") as t:
+        t.write("脚本\t选择点行\tdispatch行\t选项序号\t选项文本"
+                "\t跳转偏移\t跳转行\t跳转行内容\t场景行\t场景\t动作\n")
+        for row in flow_rows:
+            t.write("\t".join(str(x) for x in row) + "\n")
+    condp = os.path.join(outdir, "_conditions.tsv")
+    with open(condp, "w", encoding="utf-8", newline="\r\n") as t:
+        t.write("脚本\t变量\t值\t目标行\t后续场景\n")
+        for row in cond_rows:
+            t.write("\t".join(str(x) for x in row) + "\n")
+
     titles = {}
     for name, _ in total_text:
         titles[name] = next((decode(raw) for _, raw in infos[name]["pool"]
@@ -586,10 +850,15 @@ def main(argv=None):
                              and decode(raw).startswith("「")), "")
     n_all = sum(len(s) for _, s in total_text)
     mdp = build_md(total_text, flows, outdir, n_uniq, titles,
-                   game=game, project=project)
+                   game=game, project=project, menus=menus,
+                   sources=scene_sources, body_inserts=body_inserts)
     print(f"\n输出目录 : {outdir}")
     print(f"台词行数 : {n_all}（去重字符串 {n_uniq} 条）")
     print(f"Markdown : {mdp}")
+    if flow_rows:
+        print(f"选项块   : {flowp}（{len(flow_rows)} 行）")
+    else:
+        print("选项块   : 未识别到菜单")
     return 0
 
 

@@ -38,6 +38,7 @@
   |---|---|---|
   | 汇总正文 | `_scenario.md` | **和单章正文同目录**（bgi / topcat 平铺，majiro 在 `script/` 里） |
   | 索引 / 清单 | `_strings.tsv`、`_dialogue.txt`（`--tsv` 时） | 与汇总同层 |
+  | 选项块平表 | `_flow.tsv`、`_conditions.tsv`（bgi：选项→场景 / 条件跳转） | 与汇总同层 |
   | 单脚本明细 | `<原文件名>.txt` | 汇总旁边 |
 
 - 原始输入（`ysbin/`、`original/`、`_encrypted_orig/`、`TXT/` 等）留在游戏目录，工具只读不写。
