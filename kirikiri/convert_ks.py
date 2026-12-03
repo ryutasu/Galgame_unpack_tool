@@ -3,7 +3,7 @@
 """把解密后的 .ks（UTF-16LE）转成 UTF-8，并抽出「说话人：台词」格式的纯文本。
 
 用法:
-    python convert_ks.py <明文目录> <ks输出目录> <文本输出目录>
+    python convert_ks.py <明文目录> <文本输出目录> [--utf8 <UTF-8副本目录>]
 
 文本约定:
     说话人：台词             有 [名前] 的对话
@@ -12,6 +12,7 @@
     【选项】 1. … 2. …       [射精選択] 这类选择点
     【分支：xxx】            选项对应的分支入口（*eja_a|xxx）
 """
+import argparse
 import os
 import re
 import sys
@@ -28,7 +29,7 @@ def read_ks(path):
     elif raw[:3] == b'\xef\xbb\xbf':
         t = raw[3:].decode('utf-8')
     else:
-        try:                      # 已经是 UTF-8 的明文（本目录 scenario/）
+        try:                      # 已是 UTF-8 的明文
             t = raw.decode('utf-8')
         except UnicodeDecodeError:
             t = raw.decode('utf-16-le', errors='replace')
@@ -113,19 +114,25 @@ def extract_dialogue(text, stem):
 
 
 def main():
-    if len(sys.argv) < 4:
-        sys.exit(__doc__)
-    src, dst_ks, dst_txt = sys.argv[1:4]
-    os.makedirs(dst_ks, exist_ok=True)
-    os.makedirs(dst_txt, exist_ok=True)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('src', help='解密后的 UTF-16LE .ks 目录')
+    ap.add_argument('dst_txt', help='「说话人：台词」纯文本输出目录')
+    ap.add_argument('--utf8', metavar='DIR', help='另外写一份 UTF-8 .ks 副本到 DIR（可选）')
+    a = ap.parse_args()
+
+    os.makedirs(a.dst_txt, exist_ok=True)
+    if a.utf8:
+        os.makedirs(a.utf8, exist_ok=True)
     n = 0
-    for f in sorted(os.listdir(src)):
+    for f in sorted(os.listdir(a.src)):
         if not f.lower().endswith('.ks'):
             continue
-        t = read_ks(os.path.join(src, f))
-        with open(os.path.join(dst_ks, f), 'w', encoding='utf-8', newline='\r\n') as fp:
-            fp.write(t)
-        with open(os.path.join(dst_txt, f[:-3] + '.txt'), 'w',
+        t = read_ks(os.path.join(a.src, f))
+        if a.utf8:
+            with open(os.path.join(a.utf8, f), 'w', encoding='utf-8', newline='\r\n') as fp:
+                fp.write(t)
+        with open(os.path.join(a.dst_txt, f[:-3] + '.txt'), 'w',
                   encoding='utf-8', newline='\r\n') as fp:
             fp.write(extract_dialogue(t, f[:-3]))
         n += 1
