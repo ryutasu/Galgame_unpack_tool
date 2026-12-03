@@ -12,19 +12,27 @@
 | [`topcat/`](topcat/) | TOPCAT，`.TCT` | `tct_script.py` | 操心術３ |
 | [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，`.SNX` | `lcse.py` | 大催眠 |
 | [`med/`](med/) | DxLib MED（`MDE0`，Fudegaki 加密），无扩展名 | `med.py`、`config_saiminz.json` | サイミンＺ |
-| [`emote/`](emote/) | PSB 容器（`PSB\0`，KiriKiri 的 psbfile.dll / Emote 系） | `extract_scn_text.py`（外部 FreeMote Toolkit，`--freemote` 指定路径，来源见其 README） | 発情スイッチ |
+| [`emote/`](emote/) | PSB 容器（`PSB\0`，KiriKiri 的 psbfile.dll / Emote 系） | `extract_scn_text.py`（外部 FreeMote Toolkit，`--freemote` 指定路径，来源见下表） | 発情スイッチ |
+
+## 外部工具与来源
+
+工具本体都不入库，按参数/环境变量指路。下表是本项目依赖的外部工具；标「一次」的
+只在当初解包时用过，日常跑脚本不需要。
+
+| 工具 | 用途 | 用在哪 | 来源 | 说明 |
+|---|---|---|---|---|
+| yuri | YU-RIS `.ybn` 反编译 | `yu-ris/decompile_yuris.py` | <https://github.com/shimamura-sakura/yuri> | 需 Python 3.13；当前用 commit `183b85e`；无 LICENSE，再分发前问作者 |
+| FreeMote Toolkit | `PsbDecompile.exe`（PSB→JSON）、`PsBuild.exe`（JSON→PSB） | `emote/extract_scn_text.py`（`--freemote`） | <https://github.com/UlyssesWu/FreeMote> | MIT；v4.9.0；需 .NET Framework 4.8，exe 旁的 `lib/` 不能少 |
+| KrkrDump | KiriKiri 运行时 dump，绕过 XP3 加密/滤波 | `kirikiri/` 取样、`発情スイッチ` 的 XP3 层（均一次） | <https://github.com/crskycode/KrkrDump> | v1.5（催眠日記取样用 v1.4）；注入式；dll 位数要跟游戏 exe 一致 |
+| GARbro-Mod | 上游容器解包（`.lst`、`.med` 等） | `lcse/`、`med/` 等输入准备（人工前置） | <https://github.com/crskycode/GARbro> | v1.0.2.3；crskycode 的 Mod 分支，上游为 morkt/GARbro（MIT）；需 .NET Framework 4.7.2+；不由脚本调用 |
 
 ## 通用约定
 
 - 命令都从工作区根目录 `A:/Galgame/_unpack-scenario/` 发起，输入输出用显式路径，不依赖当前目录。
-- **只有 `yu-ris/` 需要第三方依赖，且全部放在仓库外**：yuri 反编译器（clone 到如
-  `E:\Software\galgame\yuri`，用 `YURI_HOME` / `--yuri` 指定）+ Python 3.13 与
-  `murmurhash2` / `xor_cipher` / `deflate`（用 `uv run --with` 或外部 venv）。
-  其余七套纯标准库，系统 Python 或 `uv run --no-project python` 都能跑
-  （`emote/` 用的 FreeMote 是外部程序，不是 Python 依赖）。
-- **外部图形工具不入库**，登记来源、用参数指路：`emote/` 用到的 FreeMote Toolkit
-  （https://github.com/UlyssesWu/FreeMote ，需 .NET Framework 4.8）通过 `--freemote` 传解压根目录，
-  本机现存的解压副本写在 `emote/README.md`。
+- 第三方依赖全部放在仓库外，来源见上表；其余七套纯标准库，系统 Python 即可跑
+  （`emote/` 调的是外部程序 FreeMote，不是 Python 包）。
+- 外部程序都用参数/环境变量指路：yuri 用 `YURI_HOME` / `--yuri`，FreeMote 用 `--freemote`；
+  KrkrDump、GARbro-Mod 是人工前置，不由脚本调用。
 - 每个子目录的 README 写明：格式特征、参数、产物、踩过的坑。
 - **游戏相关数据一律不进脚本**：能从事物文件推的现推（文件名、顺序、跳转目标），
   推不出的放同目录的 `config_<slug>.json`，用 `--config` 传入。

@@ -14,9 +14,8 @@ FreeMote 直接可读。FreeMote 自己也把这类识别为 `PsbType: "Scn"`。
 | 项 | 值 |
 |---|---|
 | 工具 | FreeMote Toolkit —— `PsbDecompile.exe`（PSB→JSON，提取用）、`PsBuild.exe`（JSON→PSB，改台词打回时用） |
-| 来源 | https://github.com/UlyssesWu/FreeMote （Ulysses，MIT，附 `FreeMote.LICENSE.txt`） |
-| 本机现存 | `E:\Software\galgame\Ulysses-FreeMoteToolkit-v4.9.0\`（v4.9.0，.NET Framework 4.8） |
-| 依赖 | exe 同目录必须有 `lib/`（其 `.exe.config` 里 `probing privatePath="lib"`），别把 exe 单独拷走 |
+| 来源 | https://github.com/UlyssesWu/FreeMote （Ulysses，MIT，附 `FreeMote.LICENSE.txt`；v4.9.0） |
+| 依赖 | .NET Framework 4.8；exe 同目录必须有 `lib/`（其 `.exe.config` 里 `probing privatePath="lib"`），别把 exe 单独拷走 |
 
 用 `extract_scn_text.py` 的 `--freemote` 把解压根目录手动传进来即可，二进制不进本仓库：
 

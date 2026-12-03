@@ -70,6 +70,64 @@ python tool/kirikiri/decrypt_ks.py --build <密文目录> <明文目录> -o tool
 像一份「按作登记的密钥库」，新增作品就多一个 `key_<slug>.json`，靠 `--key` 选，不会互相覆盖。
 真确认两作用同一套 SBOX 时，也可以共用同一个 json，但 `ref_hist` 仍建议各自重算。
 
+## 对 KrkrDump 的依赖（一次性，已固化）
+
+**为什么要它**：静态解密要同时求出两个未知量——256 字节置换表 `SBOX` 和每文件 1 字节的 `key`。
+这两样都没法只从密文本身推出来，必须拿「同一文件的**密文** + **运行时明文**」成对样本做逐字节映射。
+催眠日記的 `data.xp3` index 被改坏且带 RSA-PSS 签名，GARbro 这类通用 xp3 解包器读不了；
+KrkrDump 让游戏自己解密、再把结果落盘，正好绕过 index，补上「明文」这一半。
+没有这批样本，就没有 `key_saiminnikki.json` 里的 `SBOX` 和 `ref_hist`。
+
+**催眠日記当时的实际过程**：密文那半是事先从 `data.xp3` 拆出的 61 个 `.ks`（放在
+`_encrypted_orig/`），KrkrDump 只负责产出明文那半。启动一次 `saimin.exe`，dump 到 **45 个**
+被引擎读到的 `.ks`；与密文按同名配对后，逐字节建映射 → 发现各文件的映射只差一个常量 XOR
+→ 45 组按各自 key 对齐投票补全 `SBOX` → 剩下 16 个（`natsuki_072` + 15 个 `omake_*`）没有
+运行时明文，用 256 个候选 key 逐个解密、按整文件字节分布挑。所以**不需要把剧情跑一遍**：
+文件只要被引擎读到就能拿到，没读到的也能靠 key 穷举补上。
+
+**现在还要吗**：日常解密**不需要**。`decrypt_ks.py` 只读 key json；只有在「新作要逆向」或
+「要重推/修正 SBOX」时才要重新取样。
+
+**它是什么**：KiriKiri 的运行时解包/内存 dump 工具，不是调试器也不是 IDA 那种逆向框架。
+`KrkrDumpLoader.exe` 以挂起方式启动游戏 exe，把 `KrkrDump.dll` 注入进程；dll 钩住引擎的
+`V2Link`/文件流，游戏正常读取 `.xp3` 内容时把**已解密**的字节写到 `outputDirectory`。
+所以它不破加密算法，只是搭游戏解密的便车——这也意味着**游戏没读到的文件不会出现**
+（未进入的分支、没播到的脚本都拿不到），取样时要让引擎实际读到目标文件。
+
+**来源**：<https://github.com/crskycode/KrkrDump>（v1.5；催眠日記取样时用的是 v1.4）。
+解压目录目前只有 loader 和 dll，**缺 `KrkrDump.json`**，用前要自己建（`outputDirectory`
+指向该目录下的 `out` 即可）；dll 是 32 位（PE machine `0x014c`），只能注入 32 位游戏进程，
+64 位 krkrz 作品要换 64 位版本。
+
+**用法**：
+
+1. `KrkrDumpLoader.exe`、`KrkrDump.dll`、`KrkrDump.json` 放同一目录（json 与 dll 同基名）。
+2. 写 `KrkrDump.json`（输出目录用绝对路径，最好是新的空目录）：
+
+   ```json
+   {
+     "logLevel": 1,
+     "enableExtract": true,
+     "outputDirectory": "E:\\Software\\galgame\\KrkrDump v1.5\\out",
+     "rules": [],
+     "includeExtensions": [".ks", ".tjs", ".txt"],
+     "excludeExtensions": [],
+     "decryptSimpleCrypt": false
+   }
+   ```
+
+   `rules` 是正则过滤，`includeExtensions`/`excludeExtensions` 二选一；只要脚本就只留 `.ks`。
+   `decryptSimpleCrypt` 只对 krkrz 的 SimpleCrypt 文本有用，催眠日記是自定义 SBOX，**保持 false**，
+   靠引擎自己解密后 dump 即可，开了反而可能把已是明文的输出再动一遍。
+3. 运行 `KrkrDumpLoader.exe <游戏 exe 的绝对路径>`（或把游戏 exe 拖到 loader 上），
+   游戏会正常启动，控制台按 `logLevel` 打日志。
+4. 让游戏读到要取的文件（进标题、读档、进场景都算），dll 把读到的内容持续写到
+   `outputDirectory`，`.ks` 为解密后的 UTF-16LE 原始字节。取够了退出游戏。
+5. 把 dump 目录与密文目录按同名文件配对，用 `decrypt_ks.py --build` 反推 key json（见上文）。
+
+**注意**：注入型工具容易被杀软拦；不要拿它当通用 xp3 解包器（它只 dump 实际读取的文件，
+也不会还原目录结构以外的 index）；取样产物只用于建表，不要混进游戏目录。
+
 ## 产物格式
 
 ```
@@ -87,4 +145,5 @@ python tool/kirikiri/decrypt_ks.py --build <密文目录> <明文目录> -o tool
 ## 注意
 
 - 游戏目录里的 `_encrypted_orig/` 是原始密文，**不要删**：`key_saiminnikki.json` 的 SBOX 与 key 推测都依赖它，重推时要重新配对。
-- KrkrDump 只用于当初取样，产物已固化在日常流程之外，正常提取不需要它。
+- KrkrDump 只用于当初取样，产物已固化在日常流程之外，正常提取不需要它（原因与用法见上文
+  「对 KrkrDump 的依赖」）。

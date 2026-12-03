@@ -30,9 +30,9 @@
 
 第三方依赖**不在本仓库**：
 
-| 依赖 | 位置 / 版本 | 说明 |
+| 依赖 | 获取 / 版本 | 说明 |
 |---|---|---|
-| yuri | 外部 clone，如 `E:\Software\galgame\yuri`（commit `183b85e`） | 不含 LICENSE，再分发前问作者 |
+| yuri | clone 自 <https://github.com/shimamura-sakura/yuri>（当前 commit `183b85e`） | 不含 LICENSE，再分发前问作者 |
 | Python | **3.13**（3.12 / 3.14 都不行） | yuri 的硬性要求 |
 | pip 包 | `murmurhash2` `xor_cipher` `deflate` | 可放外部 venv，或用 `uv run --with` 临时装 |
 
