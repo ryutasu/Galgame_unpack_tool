@@ -102,6 +102,13 @@ def sprite_pos(s) -> QPoint | None:
     return None
 
 
+def preset_matches(label: str, data: dict, game: Path) -> bool:
+    """遊戲資料夾路徑裡出現設定檔的作品名或代號，就預先選它（使用者仍可改）。"""
+    path = str(game.resolve()).casefold()
+    keys = [label.split("（")[0], *data.get("games", [])]
+    return any(k and k.casefold() in path for k in keys)
+
+
 # ---- 套用到遊戲資料夾／還原（只複製與備份，絕不刪除） ----
 
 ADDED_LIST = "_added.json"  # 套用時遊戲裡原本沒有、由本工具新增的檔案
@@ -814,8 +821,10 @@ class MainWindow(QMainWindow):
         if presets:
             none = "不使用（之後可在專案設定填）"
             names = [none, *presets]
+            guess = next((i + 1 for i, (label, data) in enumerate(presets.items())
+                          if preset_matches(label, data, Path(game))), 0)
             pick, ok = QInputDialog.getItem(
-                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, 0, False)
+                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, guess, False)
             if not ok:
                 return
             options = None if pick == none else dict(presets[pick])

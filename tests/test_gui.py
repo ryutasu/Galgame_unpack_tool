@@ -471,3 +471,11 @@ def test_make_font_after_pack(win, qtbot, tmp_path, monkeypatch):
     assert dlg.font_name.text() == "測試字型" and dlg.options()["font_name"] == "測試字型"
     dlg.font_name.clear()
     assert "font_name" not in dlg.options()
+
+
+def test_preset_guess_from_game_folder(tmp_path):
+    from galtl.gui.app import preset_matches
+    data = {"games": ["催眠日記", "催眠日記 特典CD"]}
+    assert preset_matches("saiminnikki（催眠日記、催眠日記 特典CD）", data, tmp_path / "Game" / "催眠日記" / "特典CD")
+    assert preset_matches("saiminnikki（…）", data, tmp_path / "SaiminNikki")
+    assert not preset_matches("houkago（…）", {"games": ["放課後催眠倶樂部"]}, tmp_path / "SaiminNikki")
