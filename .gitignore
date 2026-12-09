@@ -46,3 +46,5 @@ game_backup/
 *.bmp
 *.ttf
 *.otf
+# 內建底字型由 packaging/fetch_font.py 下載，不進倉庫
+galtl/tools/fonts/

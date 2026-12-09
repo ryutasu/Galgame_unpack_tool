@@ -26,8 +26,10 @@ def self_test() -> int:
     from galtl.tools import fontgen
     with tempfile.TemporaryDirectory() as tmp:
         font_ok = fontgen.self_check(tmp)  # fontTools 的表格模組是動態載入，確認有打包進去
+    base = fontgen.bundled_font()  # 打包版要內附底字型，從原始碼執行可以沒有
+    font_ok = font_ok and (base is not None or not getattr(sys, "frozen", False))
     MainWindow().close()
-    print("engines", names, "presets", presets, "child", child, "fontgen", font_ok)
+    print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base)
     return 0 if names and names == child and any(presets.values()) and font_ok else 1
 
 

@@ -19,10 +19,42 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 JIS_CODEPAGE_BIT = 17  # OS/2 ulCodePageRange1：932 JIS/Japan
+
+# 內建底字型：Noto Sans CJK（= 思源黑體，SIL OFL 1.1，可修改、可再散佈，改過的版本須換名字）。
+# 字型檔不進倉庫，由 packaging/fetch_font.py 下載（固定版本與雜湊），Windows 版內附。
+# 用完整 CJK 版而不是只含繁或簡的子集：子集缺兩千多個日文漢字，遊戲裡沒翻的日文會變方塊。
+BASE_DIR = Path(__file__).with_name("fonts")
+BASE_FONT = "NotoSansCJK-Regular.ttc"
+BASE_LICENSE = "OFL.txt"
+BASE_INDEX = {"zh-Hant": 3, "zh-Hans": 2}  # TTC 內第幾個字型：3 = Noto Sans CJK TC，2 = SC
+OPEN_LICENSES = ("Open Font License", "Apache License")
+
+
+def bundled_font(lang: str = "zh-Hant") -> tuple[Path, int] | None:
+    """內建底字型 (路徑, TTC 索引)，依譯文語言選繁 / 簡字形；沒有內附（例如從原始碼執行）回 None。"""
+    path = BASE_DIR / BASE_FONT
+    return (path, BASE_INDEX.get(lang, BASE_INDEX["zh-Hant"])) if path.is_file() else None
+
+
+def license_warning(src: Path | str, index: int = 0) -> str | None:
+    """字型不是開放授權時回傳提醒；看字型自己的授權說明（nameID 13）與來源位置。"""
+    _require()
+    from fontTools.ttLib import TTFont
+
+    name = TTFont(str(src), fontNumber=index, lazy=True)["name"]
+    text = lambda i: " ".join(r.toUnicode() for r in name.names if r.nameID == i)  # noqa: E731
+    if any(k in text(13) for k in OPEN_LICENSES):
+        return None
+    fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    if "Microsoft" in text(0) + text(7) + text(8) or Path(src).resolve().parent == fonts_dir.resolve():
+        return ("這是 Windows 系統字型（例如微軟正黑體、微軟雅黑），授權不允許修改後再散佈："
+                "做成的借字字型只能自己測試，不能放進交付給官方或玩家的成品。")
+    return "這個字型沒有標示開放授權（例如 SIL OFL），請先確認授權允許修改與再散佈，再放進交付的成品。"
 
 
 def _require():
