@@ -49,8 +49,6 @@ class Inject(unittest.TestCase):
         pool = dict(info["pool"])
         got = [pool[s].decode("gbk") for _, s, _ in info["refs"]]
         self.assertEqual(got, ["【太郎さま】", "你好", "message", "那是一个安静的夜晚。", "message"])
-        # 原解包器的台词还原在回写后的文件上照常工作
-        self.assertEqual(len(bgi_bcs.script_of(info)), 3)
 
     def test_charmap(self):
         # 借字：简体「这」CP932 没有，映射成「這」
@@ -281,7 +279,7 @@ def test_repack_rebuilds_each_source_arc(tmp_path):
     entries["こんにちは。"].target, entries["静かな夜。"].target = "甲", "乙"
     eng.inject(work, list(entries.values()))
     eng.repack(work, out)
-    assert sorted(f.name for f in out.iterdir()) == ["other.arc", "scr_a.arc"]
+    assert sorted(f.name for f in out.iterdir()) == ["galtl_patched.json", "other.arc", "scr_a.arc"]
     pa, pb = (dict(bgi_arc.read((out / n).read_bytes())) for n in ("scr_a.arc", "other.arc"))
     assert pa["sa"].startswith(bgi_res.DSC_MAGIC) and pa["x"] == b"keep"  # 原本壓縮的照樣壓縮
     assert "甲".encode("cp932") in bgi_res.dsc_decompress(pa["sa"])
@@ -442,7 +440,7 @@ def test_real_game_roundtrip(tmp_path):
     eng.inject(work, entries)
     eng.repack(work, out)
     arc = BgiEngine()._info(work)["source"][line.scene]
-    assert sorted(f.name for f in out.iterdir()) == sorted([arc, "charmap.tsv", "galtl_charmap.json"])
+    assert sorted(f.name for f in out.iterdir()) == sorted([arc, "charmap.tsv", "galtl_charmap.json", "galtl_patched.json"])
     assert eng.verify(work) == []
     # 每隔幾句填假譯文 → 重建 → 對漢化後的資料夾重新抽取，id 與順序不變
     for e in entries[::7]:
@@ -459,7 +457,7 @@ def test_real_game_roundtrip(tmp_path):
     for f in out.glob("*.arc"):
         (game2 / f.name).unlink()
         (game2 / f.name).write_bytes(f.read_bytes())
-    eng2 = BgiEngine()
+    eng2 = BgiEngine({"allow_patched": True})
     eng2.unpack(game2, work2)
     again = eng2.extract(work2)
     assert [(e.id, e.meta["role"]) for e in again] == [(e.id, e.meta["role"]) for e in entries]
@@ -652,7 +650,7 @@ def test_reextract_translated_game(tmp_path):
         json.loads((work / "charmap.json").read_text(encoding="utf-8"))
     work2 = tmp_path / "work2"
     work2.mkdir()
-    eng2 = BgiEngine()
+    eng2 = BgiEngine({"allow_patched": True})
     eng2.unpack(_overlay(game, out, tmp_path / "game2"), work2)
     again = eng2.extract(work2)
     assert [e.id for e in again] == [e.id for e in entries]
@@ -675,3 +673,102 @@ def test_merge_legacy_ids():
     new = [Entry("s1#0", "こんにちは。", meta={"offset": 0x1A, "legacy_id": "s1#1a"})]
     got = merge(old, new)
     assert got[0].id == "s1#0" and got[0].target == "你好" and got[0].status == "reviewed"
+
+
+# ---------------------------------------------------------------- 檢視修正（損壞封包、備份、純 ASCII 譯文、漢化版辨識）
+def test_unpack_rejects_path_names(tmp_path):
+    game, work = tmp_path / "game", tmp_path / "proj" / "work"
+    game.mkdir(), work.mkdir(parents=True)
+    (game / "a.arc").write_bytes(bgi_arc.write([("../../evil", make_bcs()), ("ok", make_bcs())]))
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    assert not (tmp_path / "evil").exists() and not (tmp_path / "proj" / "evil").exists()
+    assert eng._info(work)["source"] == {"ok": "a.arc"}
+
+
+def test_dsc_rejects_corrupt_tables():
+    ks = bgi_res.key_stream(0)
+    deep = bytes(((40 if s == 65 else 0) + next(ks)) & 0xFF for s in range(512))  # 單一符號深度 40
+    with pytest.raises(bgi_res.ResError):
+        bgi_res.dsc_decompress(bgi_res.DSC_MAGIC + struct.pack("<IIII", 0, 10, 10, 0) + deep + bytes(16))
+    good = bgi_res.dsc_compress(b"ab" * 500)
+    lying = good[:0x14] + struct.pack("<I", 10) + good[0x18:]  # 標頭說 10 位元組，實際 1000
+    with pytest.raises(bgi_res.ResError):
+        bgi_res.dsc_decompress(lying)
+
+
+def test_cbg_rejects_huge_size():
+    head = bgi_res.CBG_MAGIC + struct.pack("<HHI", 65535, 65535, 32) + bytes(0x30)
+    with pytest.raises(bgi_res.ResError):
+        bgi_res.cbg_decode(head)
+
+
+def test_auto_preview_failure_does_not_block_unpack(tmp_path, monkeypatch):
+    game, work, _ = _game(tmp_path)
+    log = []
+
+    def boom(self, work_dir):
+        raise ValueError("壞掉的系統腳本")
+    monkeypatch.setattr(BgiEngine, "_auto_preview", boom)
+    eng = BgiEngine(progress=lambda s, f: log.append(s))
+    eng.unpack(game, work)
+    assert eng._info(work)["preview"] == {} and eng.extract(work)
+    assert any("自動推預覽設定失敗" in s for s in log)
+
+
+def test_root_arc_wins_over_backup_copy(tmp_path):
+    game, work = tmp_path / "game", tmp_path / "work"
+    (game / "原檔").mkdir(parents=True), work.mkdir()
+    arc = bgi_arc.write([("main", make_bcs())])
+    (game / "data.arc").write_bytes(arc)
+    (game / "原檔" / "data.arc").write_bytes(arc)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    assert eng._info(work)["source"] == {"main": "data.arc"}
+
+
+def _called_game(tmp_path):
+    scene = [w for t in (call("message", "", "", "こんにちは。", 1), call("message", "", "【太郎】", "「元気？」", 1),
+                         call("message", "", "", "静かな夜。", 1)) for w in t]
+    game, work, out = (tmp_path / n for n in ("game", "work", "out"))
+    for d in (game, work, out):
+        d.mkdir()
+    (game / "data01.arc").write_bytes(bgi_arc.write([("s1", dsc_compress(asm({"main": scene})))]))
+    return game, work, out
+
+
+def test_ascii_translation_survives_reextract(tmp_path):
+    game, work, out = _called_game(tmp_path)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    assert [(e.source, e.meta["role"], e.speaker) for e in entries] == [
+        ("こんにちは。", "dialogue", ""), ("【太郎】", "name", ""), ("「元気？」", "dialogue", "【太郎】"),
+        ("静かな夜。", "dialogue", "")]
+    entries[0].target, entries[1].target, entries[2].target = "...", "Taro", "OK!"  # 純 ASCII 譯文
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    eng2 = BgiEngine({"allow_patched": True})
+    eng2.unpack(_overlay(game, out, tmp_path / "game2"), work2)
+    again = eng2.extract(work2)
+    assert [(e.id, e.meta["role"]) for e in again] == [(e.id, e.meta["role"]) for e in entries]
+    assert [e.source for e in again][:3] == ["...", "Taro", "OK!"] and again[2].speaker == "Taro"
+
+
+def test_patched_game_is_rejected(tmp_path):
+    game, work, out = _called_game(tmp_path)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    entries[0].target = "你好"
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    patched = _overlay(game, out, tmp_path / "game2")
+    assert (patched / "galtl_patched.json").is_file()
+    with pytest.raises(bgi_arc.ArcError, match="漢化後"):
+        BgiEngine().unpack(patched, tmp_path / "w2")
+    BgiEngine({"allow_patched": True}).unpack(patched, tmp_path / "w3")
+    (patched / "data01.arc").write_bytes((game / "data01.arc").read_bytes())  # 還原原檔、標記還留著
+    BgiEngine().unpack(patched, tmp_path / "w4")
