@@ -6,3 +6,20 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+
+# 機密：翻譯專案與遊戲資料一律不進倉庫（見 README 機密守則）
+*.galtr
+*.csv
+*.xlsx
+project.json
+**/text/*.jsonl
+.backup/
+.merge/
+work/
+out/
+preview.json
+*.xp3
+*.arc
+*.exe
+*.ogg
+*.wav
