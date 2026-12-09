@@ -14,12 +14,13 @@ import pkgutil
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFontComboBox, QFormLayout, QHBoxLayout, QHeaderView,
-    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPushButton, QSpinBox, QSplitter, QTableView, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontComboBox, QFormLayout, QHBoxLayout,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QProgressDialog, QPushButton, QSpinBox, QSplitter, QTableView, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import galtl.engines
@@ -43,8 +44,12 @@ def load_builtin_engines() -> None:
 
 # ---- 與引擎往返（不碰 Qt，方便測試） ----
 
-def create_project(game_dir: Path, root: Path, cls: type[engine.Engine]) -> Project:
-    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。"""
+def _quiet(_msg: str) -> None:
+    pass
+
+
+def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], step=_quiet) -> Project:
+    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。step(訊息) 回報目前階段。"""
     game_dir, root = Path(game_dir), Path(root)
     old = Project.load(root) if (root / "project.json").exists() else None
     options = old.options if old and old.engine == cls.name else {}
@@ -52,35 +57,49 @@ def create_project(game_dir: Path, root: Path, cls: type[engine.Engine]) -> Proj
     shutil.rmtree(work, ignore_errors=True)  # work/ 是本工具自己的中間產物，重來比殘留安全
     work.mkdir(parents=True)
     eng = cls(options)
+    step("解包中…")
     eng.unpack(game_dir, work)
+    step("抽取文本中…")
     entries = eng.extract(work)
     if old:
         entries = merge(old.entries, entries)
+    step("儲存專案中…")
     p = Project(root, cls.name, str(game_dir), options, entries)
     p.save()
     return p
 
 
-def build(p: Project) -> tuple[Path, list[str]]:
+def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
     """inject + repack + verify，回傳 (成品資料夾, 校驗問題)。"""
     eng = engine.get(p.engine)(p.options)
     work, out = p.root / "work", p.root / "out"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
+    step("寫回譯文中…")
     eng.inject(work, p.entries)
+    step("重新打包中…")
     eng.repack(work, out)
+    step("往返校驗中…")
     return out, eng.verify(work)
 
 
+NO_START = set("、。，．,.！？!?‼⁇：；:;）)］]｝}」』】〕〉》”’ー～〜…‥・"
+               "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")  # 不可在行首
+NO_END = set("（(［[｛{「『【〔〈《“‘")  # 不可在行尾
+
+
 def wrap(text: str, fm: QFontMetrics, width: int) -> list[str]:
-    """逐字折行（CJK 沒有空白可斷）。shortcut: 不做避頭尾，需要時改用引擎的排版規則。"""
+    """逐字折行（CJK 沒有空白可斷），避頭尾用「追い出し」：把字往下一行推，寧可多一行也不超寬。"""
     lines = []
     for para in text.split("\n"):
         cur = ""
         for ch in para:
             if cur and fm.horizontalAdvance(cur + ch) > width:
+                carry = ch
+                while len(cur) > 1 and (carry[0] in NO_START or cur[-1] in NO_END):
+                    cur, carry = cur[:-1], cur[-1] + carry
                 lines.append(cur)
-                cur = ""
+                ch, cur = carry, ""
             cur += ch
         lines.append(cur)
     return lines
@@ -250,6 +269,75 @@ class PreviewPanel(QWidget):
         self.canvas.update()
 
 
+# ---- 背景工作 ----
+
+class Task(QThread):
+    """在背景執行 fn(step)，step(訊息) 會轉成 progress 訊號回到 UI 執行緒。"""
+    progress = Signal(str)
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn, parent=None):
+        super().__init__(parent)
+        self.fn = fn
+
+    def run(self):
+        try:
+            self.done.emit(self.fn(self.progress.emit))
+        except Exception as err:
+            self.failed.emit(f"{type(err).__name__}: {err}")
+
+
+# ---- 引擎 options（通用鍵值表單） ----
+
+class OptionsDialog(QDialog):
+    """值以 JSON 輸入（數字、true、清單、{"简": "簡"} 都行）；不是合法 JSON 就當字串。"""
+
+    def __init__(self, options: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("引擎選項")
+        self.resize(560, 360)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["鍵", "值（JSON）"])
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        for k, v in options.items():
+            self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
+        add, rm = QPushButton("新增"), QPushButton("刪除選取")
+        add.clicked.connect(lambda: self.add_row("", ""))
+        rm.clicked.connect(lambda: [self.table.removeRow(r) for r in
+                                    sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)])
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        row = QHBoxLayout()
+        row.addWidget(add)
+        row.addWidget(rm)
+        row.addStretch()
+        row.addWidget(bb)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("各引擎可用的選項見該引擎 README。改完通常要「重新解包」才生效。"))
+        lay.addWidget(self.table)
+        lay.addLayout(row)
+
+    def add_row(self, key, value):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        self.table.setItem(r, 0, QTableWidgetItem(key))
+        self.table.setItem(r, 1, QTableWidgetItem(value))
+
+    def options(self) -> dict:
+        out = {}
+        for r in range(self.table.rowCount()):
+            key = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
+            raw = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
+            if key:
+                try:
+                    out[key] = json.loads(raw)
+                except ValueError:
+                    out[key] = raw
+        return out
+
+
 # ---- 主視窗 ----
 
 class MainWindow(QMainWindow):
@@ -301,6 +389,13 @@ class MainWindow(QMainWindow):
             act = QAction(text, self, shortcut=key)
             act.triggered.connect(slot)
             menu.addAction(act)
+        self.project_actions = []
+        for text, slot in (("引擎選項…", self.edit_options), ("重新解包／抽取", self.reextract)):
+            act = QAction(text, self, enabled=False)
+            act.triggered.connect(slot)
+            menu.addAction(act)
+            self.project_actions.append(act)
+        self.task: Task | None = None
         review = QAction("標為已校對", self, shortcut="Ctrl+R")
         review.triggered.connect(lambda: self.model.set_status(self.selected_rows(), "reviewed"))
         self.menuBar().addMenu("編輯").addAction(review)
@@ -337,16 +432,35 @@ class MainWindow(QMainWindow):
         if root:
             self.open_project(root)
 
+    def run_task(self, title, fn, on_done):
+        """背景跑 fn(step)；期間以視窗模態進度框擋住編輯（打包讀的就是這些條目）。"""
+        dlg = QProgressDialog(title, None, 0, 0, self)  # 引擎介面沒有百分比，用不定進度
+        dlg.setWindowTitle(title)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        self.task = task = Task(fn, self)
+        task.progress.connect(dlg.setLabelText)
+        task.done.connect(on_done)
+        task.failed.connect(lambda msg: QMessageBox.critical(self, f"{title}失敗", msg))
+        task.finished.connect(dlg.close)
+        task.start()
+        dlg.show()
+        return task
+
     def new_project(self, game, root, cls):
         self.save()
-        # shortcut: 在 UI 執行緒跑 unpack/extract，大型遊戲會卡住視窗；需要時改 QThread + 進度條
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            self.set_project(create_project(Path(game), Path(root), cls))
-        except Exception as err:
-            QMessageBox.critical(self, "解包失敗", f"{type(err).__name__}: {err}")
-        finally:
-            QApplication.restoreOverrideCursor()
+        return self.run_task("建立專案", lambda step: create_project(Path(game), Path(root), cls, step),
+                             self.set_project)
+
+    def reextract(self):
+        p = self.project
+        return self.new_project(p.game_dir, p.root, engine.get(p.engine))
+
+    def edit_options(self):
+        dlg = OptionsDialog(self.project.options, self)
+        if dlg.exec() == QDialog.Accepted:
+            self.project.options = dlg.options()
+            self.save()
 
     def open_project(self, root):
         self.save()
@@ -363,6 +477,8 @@ class MainWindow(QMainWindow):
         self.model.set_entries(p.entries)
         self.preview.load_settings(p.root)
         self.pack_btn.setEnabled(True)
+        for act in self.project_actions:
+            act.setEnabled(True)
         self.setWindowTitle(f"Galgame 漢化工作站 — {p.root.name}（{p.engine}）")
         self.refresh_scenes()
         self.scenes.setCurrentRow(0)
@@ -412,14 +528,10 @@ class MainWindow(QMainWindow):
 
     def pack(self):
         self.save()
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            out, problems = build(self.project)
-        except Exception as err:
-            QMessageBox.critical(self, "打包失敗", f"{type(err).__name__}: {err}")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
+        return self.run_task("打包", lambda step: build(self.project, step), self.show_build_result)
+
+    def show_build_result(self, result):
+        out, problems = result
         if problems:
             QMessageBox.warning(self, "打包完成，但校驗有問題",
                                 f"成品：{out}\n\n" + "\n".join(problems[:50]))
@@ -427,5 +539,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "打包完成", f"校驗通過。\n成品：{out}")
 
     def closeEvent(self, ev):
+        if self.task and self.task.isRunning():
+            self.task.wait()  # 解包/打包寫到一半就關會留下半套檔案
         self.save()
         super().closeEvent(ev)

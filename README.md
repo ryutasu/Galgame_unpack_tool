@@ -15,7 +15,7 @@ python -m galtl.gui         # 開啟漢化工作站視窗（可帶專案資料�
 | `galtl/engine.py` | 引擎外掛介面 `Engine`（detect / unpack / extract / inject / repack / verify）與登錄表 |
 | `galtl/project.py` | 翻譯專案格式：`Entry`、`Project`（`project.json` + `text/<場景>.jsonl`）、重新抽取時的 `merge` |
 | `galtl/engines/` | 各引擎。目前是原本的抽取腳本（行為未改），用法見 [`galtl/engines/README.md`](galtl/engines/README.md) |
-| `galtl/gui/` | PySide6 視窗：開遊戲資料夾自動辨識引擎、場景清單、原文/譯文對照表（自動存檔）、畫面預覽（超框標紅）、打包。專案資料夾另有 `work/`、`out/`、`preview.json` |
+| `galtl/gui/` | PySide6 視窗：開遊戲資料夾自動辨識引擎、場景清單、原文/譯文對照表（自動存檔）、畫面預覽（避頭尾折行、超框標紅）、引擎選項編輯、打包；解包/打包在背景執行緒跑。GUI 在專案資料夾另用 `work/`（引擎 work_dir）、`out/`（打包成品，每次打包會清空重建）、`preview.json`（預覽設定），三者不屬於 `galtl.project` 格式 |
 | `galtl/tools/` | 通用小工具 |
 | `tests/` | pytest；`tests/test_engine.py` 裡的玩具引擎就是新引擎的寫法範例 |
 
