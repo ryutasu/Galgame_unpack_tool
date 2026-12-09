@@ -467,6 +467,7 @@ class Task(QThread):
 # ---- 專案設定：目標語言 + 引擎 options（通用鍵值表單） ----
 
 LANG_KEY = "target_lang"  # 存在 project.options，引擎與檢查工具都讀這個鍵
+FONT_KEY = "font_name"    # 遊戲用字型名稱（借字字型的家族名）；支援的引擎打包時會改遊戲的字型設定，不支援就忽略
 LANGS = {"zh-Hant": "繁體中文", "zh-Hans": "簡體中文"}
 
 
@@ -484,13 +485,17 @@ class OptionsDialog(QDialog):
         lang_row = QHBoxLayout()
         lang_row.addWidget(QLabel("譯文目標語言"))
         lang_row.addWidget(self.lang)
-        lang_row.addStretch()
+        lang_row.addSpacing(16)
+        lang_row.addWidget(QLabel("遊戲用字型名稱"))
+        self.font_name = QLineEdit(options.get(FONT_KEY, ""), placeholderText="不改遊戲字型",
+                                   toolTip="借字字型的名稱；支援的引擎打包時會把遊戲字型設定換成它")
+        lang_row.addWidget(self.font_name, 1)
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["鍵", "值（JSON）"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         for k, v in options.items():
-            if k != LANG_KEY:
+            if k not in (LANG_KEY, FONT_KEY):
                 self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
         add, rm = QPushButton("新增"), QPushButton("刪除選取")
         add.clicked.connect(lambda: self.add_row("", ""))
@@ -522,6 +527,8 @@ class OptionsDialog(QDialog):
 
     def options(self) -> dict:
         out = {LANG_KEY: self.lang.currentData()}
+        if self.font_name.text().strip():
+            out[FONT_KEY] = self.font_name.text().strip()
         for r in range(self.table.rowCount()):
             key = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
             raw = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
@@ -1353,7 +1360,7 @@ class MainWindow(QMainWindow):
         if family is None:
             family, ok = QInputDialog.getText(
                 self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名）：",
-                text=p.options.get("font_name") or "GalTL 漢化字型")
+                text=p.options.get(FONT_KEY) or "GalTL 漢化字型")
             if not ok or not family.strip():
                 return None
         family = family.strip()
@@ -1368,9 +1375,14 @@ class MainWindow(QMainWindow):
             return build_font(src, charmap, dest, family)
 
         def done(missing):
-            msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」），"
-                   f"並在遊戲裡使用名為「{family}」的字型，中文才會正確顯示。"
-                   "\n若引擎選項有 font_name，請設成同一個名稱後重新打包。")
+            renamed = p.options.get(FONT_KEY) != family
+            p.options[FONT_KEY] = family  # 專案設定的「遊戲用字型名稱」，打包時交給引擎
+            self.engine = engine.get(p.engine)(p.options)
+            self.mark_dirty()
+            self.save()
+            msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」）才會正確顯示中文。"
+                   f"\n已把專案設定的「遊戲用字型名稱」設為「{family}」：支援的引擎打包時會把遊戲字型換成它"
+                   + ("，請再按一次「打包輸出」。" if renamed else "。"))
             if missing:
                 msg += f"\n\n這個字型缺少 {len(missing)} 個字，遊戲裡會顯示成借用字：\n" + "".join(missing[:200])
             box = QMessageBox(QMessageBox.Warning if missing else QMessageBox.Information, "借字字型", msg, parent=self)

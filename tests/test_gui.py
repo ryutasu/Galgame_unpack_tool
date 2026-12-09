@@ -466,3 +466,8 @@ def test_make_font_after_pack(win, qtbot, tmp_path, monkeypatch):
     cmap = TTFont(str(font)).getBestCmap()
     assert cmap[ord("A")] == cmap[ord("這")]
     assert "安裝" in shown[0] and "缺少 1 個字" in shown[0] and "們" in shown[0]
+    assert Project.load(win.project.root).options["font_name"] == "測試字型"  # 寫進專案設定，打包交給引擎
+    dlg = OptionsDialog(win.project.options)
+    assert dlg.font_name.text() == "測試字型" and dlg.options()["font_name"] == "測試字型"
+    dlg.font_name.clear()
+    assert "font_name" not in dlg.options()
