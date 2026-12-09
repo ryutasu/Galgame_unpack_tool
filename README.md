@@ -34,7 +34,8 @@ verify 要能證明「不改譯文時往返結果與原檔一致」。
 ```
 
 `Entry.meta` 的共用鍵 `voice`、`bg`、`sprites`、`textbox` 供 GUI 預覽，資源名由 `Engine.resource()` 轉成檔案；
-其餘鍵由引擎自訂。每次 `save()` 會把上一版留在 `.backup/`（最近 5 份，不進 Git）；
+其餘鍵由引擎自訂。`project.json` 的 `options.target_lang` 記譯文語言（`zh-Hant` / `zh-Hans`）。
+`save()` 會把上一版留在 `.backup/`（至少間隔 10 分鐘一份、保留最近 5 份，不進 Git）；
 `export_csv()` / `import_csv()` 以 id 對應匯出匯入譯文表（UTF-8 BOM，Excel 可開）。
 
 status：`untranslated` → `translated` → `reviewed`；重新抽取後原文變了的條目會標 `stale`。

@@ -5,7 +5,7 @@
     <專案>/
       project.json          # 專案資訊：遊戲目錄、引擎名、引擎 options、格式版本
       text/<scene>.jsonl    # 每個場景一檔，每行一條 Entry，順序 = 遊戲內順序
-      .backup/<UTC 時間>/    # 每次 save 前的上一版，保留最近 BACKUPS 份（自帶 .gitignore，不進 Git）
+      .backup/<UTC 時間>/    # save 前的上一版，間隔至少 BACKUP_INTERVAL 秒，保留最近 BACKUPS 份（不進 Git）
 
 每行固定鍵序、不轉義非 ASCII，一句改動在 diff 裡就是一行。
 """
@@ -21,6 +21,7 @@ from typing import Any
 
 FORMAT_VERSION = 1
 BACKUPS = 5
+BACKUP_INTERVAL = 600  # 秒；距上一份備份不到這麼久就不再備份，避免 GUI 頻繁自動儲存洗掉舊版
 CSV_COLUMNS = ["id", "scene", "speaker", "source", "target", "status", "note"]
 
 # 條目狀態：untranslated → translated → reviewed；stale = 原文在重新抽取後變了，需要重看
@@ -64,6 +65,7 @@ class Project:
     engine: str
     game_dir: str = ""
     options: dict[str, Any] = field(default_factory=dict)
+    """傳給引擎的 options，另含共用鍵：target_lang（"zh-Hant" 或 "zh-Hans"，譯文語言）。"""
     entries: list[Entry] = field(default_factory=list)
 
     def save(self) -> None:
@@ -93,6 +95,9 @@ class Project:
             return
         bak = self.root / ".backup"
         bak.mkdir(exist_ok=True)
+        dirs = [p for p in bak.iterdir() if p.is_dir()]
+        if dirs and time.time() - max(p.stat().st_mtime for p in dirs) < BACKUP_INTERVAL:
+            return
         (bak / ".gitignore").write_text("*\n", encoding="utf-8")
         t = time.time_ns()
         while True:  # 名稱依時間可排序；同一時刻重複儲存就往後推 1ns
@@ -117,7 +122,8 @@ class Project:
     def import_csv(self, path: Path) -> list[str]:
         """依 id 匯入 target / note / status，只改記憶體，呼叫端再 save()。回傳專案裡找不到的 id。
 
-        status 欄空白或不合法時：有譯文 → translated，沒有 → untranslated。原文欄位不匯入。
+        status 欄空白或不合法時：有譯文 → translated，沒有 → untranslated；
+        有譯文卻標 untranslated 也升為 translated。原文欄位不匯入。
         """
         by_id = {e.id: e for e in self.entries}
         unknown = []
@@ -133,7 +139,9 @@ class Project:
                 e.target = row["target"] or ""
                 e.note = row.get("note") or e.note
                 st = row.get("status")
-                e.status = st if st in STATUSES else ("translated" if e.target else "untranslated")
+                if st not in STATUSES or (st == "untranslated" and e.target):
+                    st = "translated" if e.target else "untranslated"
+                e.status = st
         return unknown
 
     @classmethod
