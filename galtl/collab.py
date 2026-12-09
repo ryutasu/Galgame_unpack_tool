@@ -172,7 +172,7 @@ def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] 
     """
     from . import engine
 
-    eng = engine.get(main.engine)(main.options)
+    eng = engine.get(main.engine)({**main.options, "allow_patched": True})  # 引擎預設拒絕解包漢化後的成品
     with tempfile.TemporaryDirectory() as work:
         eng.unpack(Path(game_dir), Path(work))
         theirs = eng.extract(Path(work))
