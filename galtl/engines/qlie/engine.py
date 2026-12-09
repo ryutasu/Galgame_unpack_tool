@@ -132,24 +132,27 @@ def parse(text: str) -> tuple[list[dict], list[str]]:
 
 
 def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> bytes:
-    """把譯文寫回腳本。repl 鍵為 "行號" 或 "行號:參數位置"；names 為說話人對照。不改時原樣輸出。"""
+    """把譯文寫回腳本。repl 鍵為單元序號（字串）；names 為說話人對照。不改時原樣輸出。"""
     if not repl and not names:
         return raw
     units, lines = parse(raw.decode("cp932"))
     out = list(lines)
     # 由後往前替換，前面的行號才不會位移
-    for u in sorted(units, key=lambda u: -u["line"]):
-        i = u["line"]
+    for k in range(len(units) - 1, -1, -1):
+        u, i = units[k], units[k]["line"]
+        t = repl.get(str(k))
         if u["kind"] == "choice":
-            t = repl.get(f"{i}:{u['arg']}")
             if t is not None:
                 indent = out[i][:len(out[i]) - len(out[i].lstrip(" \t"))]
                 args = out[i].strip(" \t").split(",")
                 args[u["arg"]] = t.replace(",", "，")
                 out[i] = indent + ",".join(args)
             continue
-        t = repl.get(str(i))
-        new = t.replace(",", "，").split("\n") if t is not None else u["text"].split("\n")
+        # 空行會把一句拆成兩句（條目數就對不上），一律丟掉
+        if t is None:
+            new = u["text"].split("\n")
+        else:
+            new = [s for s in t.replace(",", "，").split("\n") if s.strip(" \t")] or ["　"]
         if u["kind"] == "dialogue":
             m = DIALOGUE_RE.match(lines[i])
             if t is None and m.group(2) not in names:
@@ -238,9 +241,9 @@ class QlieEngine(Engine):
             path = name.replace("\\", "/")
             scene = path.rsplit("/", 1)[-1][:-2]
             units, _ = parse((work_dir / "orig" / path).read_bytes().decode("cp932"))
-            for u in units:
-                key = f"{u['line']}:{u['arg']}" if u["kind"] == "choice" else str(u["line"])
-                meta = {"file": name, "key": key, "kind": u["kind"], "screen": SCREEN, **u["meta"]}
+            for k, u in enumerate(units):
+                key = str(k)  # 單元序號：回寫不改變單元數，漢化後的遊戲重抽 id 也一樣
+                meta = {"file": name, "key": key, "line": u["line"], "kind": u["kind"], "screen": SCREEN, **u["meta"]}
                 if "sprites" in meta:
                     meta["sprites"] = [s for s in (self._sprite(index, s) for s in meta["sprites"]) if s]
                     if not meta["sprites"]:
@@ -249,9 +252,9 @@ class QlieEngine(Engine):
                     names.setdefault(u["speaker"], len(names))
                 out.append(Entry(f"{path}#{key}", u["text"], speaker=u["speaker"], scene=scene, meta=meta,
                                  note="選項" if u["kind"] == "choice" else ""))
-        out += [Entry(f"{NAMES_SCENE}#{s}", s, scene=NAMES_SCENE, meta={"kind": "name"},
+        out += [Entry(f"{NAMES_SCENE}#{k}", s, scene=NAMES_SCENE, meta={"kind": "name"},
                       note="說話人名稱：譯文會套用到所有腳本的名字欄")
-                for s in names]
+                for s, k in names.items()]
         self.report("抽取完成", 1.0)
         return out
 
@@ -313,6 +316,9 @@ class QlieEngine(Engine):
         if not changed:
             raise ValueError("沒有任何改動的腳本，先 inject")
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
+        if self.options.get("charmap"):  # 多人合併時從成品還原譯文用
+            (out_dir / "galtl_charmap.json").write_text(
+                json.dumps(self.options["charmap"], ensure_ascii=False, indent=1), encoding="utf-8")
         for n, (pack_name, repl) in enumerate(sorted(changed.items())):
             self.report(f"重建 GameData/{pack_name}", n / len(changed))
             qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)

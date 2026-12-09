@@ -1,6 +1,8 @@
 """QLIE：用自製假資料造 FilePackVer3.0 封包，走完 detect → unpack → extract → inject → repack → verify。"""
+import json
 import os
 import random
+import shutil
 import struct
 import zlib
 from pathlib import Path
@@ -167,7 +169,7 @@ def test_engine_roundtrip(game, tmp_path):
     with pytest.raises(ValueError):
         eng.repack(work, out)  # 還沒 inject
     by["「おはよう」"].target = "「早安,好」"
-    by["地の文その一\n地の文その二[n]続き"].target = "旁白一\n旁白二[n]接續\n^多一行"
+    by["地の文その一\n地の文その二[n]続き"].target = "旁白一\n旁白二[n]接續\n\n^多一行"  # 空行要被丟掉
     by["はい"].target = "是"
     by["あい"].target = "小愛"
     by["「声なし」"].target = "这"  # CP932 沒有
@@ -185,6 +187,21 @@ def test_engine_roundtrip(game, tmp_path):
     eng.options["charmap"] = {"这": "這"}
     eng.inject(work, entries)
     assert eng.verify(work) == []
+    eng.repack(work, out)
+    assert json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")) == {"这": "這"}
+
+    # 漢化後的遊戲資料夾重抽：條目數、順序、id 與原版一致（多人合併靠這個）
+    done = tmp_path / "done"
+    shutil.copytree(g, done)
+    shutil.copy(out / "GameData" / "data0.pack", done / "GameData" / "data0.pack")
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    eng2 = cls()
+    eng2.unpack(done, work2)
+    again = eng2.extract(work2)
+    assert [e.id for e in again] == [e.id for e in entries]
+    assert {e.id: e.source for e in again}[by["はい"].id] == "是"
+    assert {e.id: e.source for e in again}[by["あい"].id] == "小愛"
 
 
 REAL = os.environ.get("QLIE_GAME_DIR")
@@ -196,9 +213,22 @@ def test_real_game(tmp_path):
     eng.unpack(Path(REAL), tmp_path)
     entries = eng.extract(tmp_path)
     assert entries and eng.verify(tmp_path) == []
+    for i, e in enumerate(entries):
+        e.target = f"測試{i}\n二行目"
     eng.inject(tmp_path, entries)
-    for e in entries[:50]:
-        e.target = "測試"
-    eng.inject(tmp_path, entries)
-    eng.repack(tmp_path, tmp_path / "out")
-    assert list((tmp_path / "out" / "GameData").glob("*.pack"))
+    assert eng.verify(tmp_path) == []
+    out = tmp_path / "out"
+    eng.repack(tmp_path, out)
+    done = tmp_path / "done"
+    (done / "GameData").mkdir(parents=True)
+    for f in Path(REAL).rglob("*"):  # 大封包用連結，不複製
+        if f.is_file() and f.parent.name != "GameData":
+            (done / f.relative_to(REAL)).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(f, done / f.relative_to(REAL))
+    for f in Path(REAL, "GameData").glob("*.pack"):
+        new = out / "GameData" / f.name
+        shutil.copy(new, done / "GameData" / f.name) if new.exists() else (done / "GameData" / f.name).symlink_to(f)
+    eng2 = engine.get("qlie")()
+    (tmp_path / "w2").mkdir()
+    eng2.unpack(done, tmp_path / "w2")
+    assert [e.id for e in eng2.extract(tmp_path / "w2")] == [e.id for e in entries]
