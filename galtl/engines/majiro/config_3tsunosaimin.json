@@ -1,7 +1,7 @@
 {
   "game": "3つの催眠",
   "engine": "Majiro (.mjo)",
-  "note": "本作专用配置。脚本 tool/majiro/extract.py 不含任何本作专有数据；换游戏另写 config_<slug>.json。chapters 只给文件名与顺序——游戏里没有章节标题字符串，不臆造标题，输出就用文件名。",
+  "note": "本作专用配置。脚本 galtl/engines/majiro/extract.py 不含任何本作专有数据；换游戏另写 config_<slug>.json。chapters 只给文件名与顺序——游戏里没有章节标题字符串，不臆造标题，输出就用文件名。",
   "chapters": [
     "three",
     "three01",

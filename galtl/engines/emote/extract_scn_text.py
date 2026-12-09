@@ -2,7 +2,7 @@
 """KiriKiri+PSB (M2 psbfile) 编译剧本台词提取。
 
 适用: scn/*.txt.scn 这类 PSB 容器剧本（FreeMote PsbDecompile 还原成 JSON）。
-JSON 结构（本类格式的通用约定，见 tool/emote/README.md）:
+JSON 结构（本类格式的通用约定，见 galtl/engines/emote/README.md）:
     scenes[]                    按源文件里的段落顺序排列
       .label                    段落标签（*start / *dummy1 / *dummyselect1 / *xxxx_nn）
       .texts[]                  一条文本 = [说话人, 分隔符, 正文, 语音|None, 字号, env, ...(游戏自己的去标签副本)]
@@ -10,7 +10,7 @@ JSON 结构（本类格式的通用约定，见 tool/emote/README.md）:
     selects: scenelist.json 里的选项菜单，挂在 (storage, "*dummyselect1") 上
 
 用法（从工作区根目录）:
-    python tool/emote/extract_scn_text.py <游戏目录> [--freemote FREEMOTE_DIR]
+    python galtl/engines/emote/extract_scn_text.py <游戏目录> [--freemote FREEMOTE_DIR]
                                              [--json-dir DIR] [--scn-dir DIR] [--out DIR] [--no-tsv]
 
 外部工具 FreeMote（PsbDecompile）不在本目录，来源见 README.md，用 --freemote 手动指定其解压根目录
@@ -136,7 +136,7 @@ def main():
         # 没有 _json 就现场反编译，必须给出 FreeMote 路径
         if not args.freemote:
             sys.exit(f"ERROR: {json_dir} 不存在。用 --freemote 指定 FreeMote 解压根目录（内含 PsbDecompile.exe），"
-                     f"或先用 PsbDecompile 自行反编译 scn/ 到 _json/（来源见 tool/emote/README.md）")
+                     f"或先用 PsbDecompile 自行反编译 scn/ 到 _json/（来源见 galtl/engines/emote/README.md）")
         scn_dir = Path(args.scn_dir) if args.scn_dir else game / "scn"
         if not scn_dir.is_dir():
             sys.exit(f"ERROR: {scn_dir} 不存在——没有可反编译的 PSB 剧本目录")
@@ -211,7 +211,7 @@ def main():
     parts = [
         "# 発情スイッチ ～美姉妹が催眠術に堕ちた先～ 台词汇总\n",
         "- 来源: `scn/*.txt.scn`（KiriKiri+psbfile，PSB 容器）→ FreeMote PsbDecompile → 本文件",
-        "- 工具: `tool/emote/`（PsbDecompile + extract_scn_text.py），明细见游戏目录 README.md",
+        "- 工具: `galtl/engines/emote/`（PsbDecompile + extract_scn_text.py），明细见游戏目录 README.md",
         f"- 文件数 {len(stats)}，文本条数 {sum(s[2] for s in stats)}\n",
     ]
     cur_route = None

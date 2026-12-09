@@ -1,4 +1,4 @@
-# yu-ris — YU-RIS 引擎（`.ybn` / `.ypf`）
+# yuris — YU-RIS 引擎（`.ybn` / `.ypf`）
 
 ## 用在哪
 
@@ -49,12 +49,12 @@ export YURI_HOME="E:/Software/galgame/yuri"
 
 # 1) 反编译（uv 临时环境，不落 venv）
 uv run --python 3.13 --with murmurhash2 --with xor_cipher --with deflate \
-    python tool/yu-ris/decompile_yuris.py <游戏>/ysbin <游戏>/_yst --ver 479 [--key 0]
+    python galtl/engines/yuris/decompile_yuris.py <游戏>/ysbin <游戏>/_yst --ver 479 [--key 0]
 
 # 2) 抽纯对话（只用标准库）
-uv run --no-project python tool/yu-ris/extract_text.py \
+uv run --no-project python galtl/engines/yuris/extract_text.py \
     <游戏>/_yst/data/script/userscript/scenario  <游戏>/script_text
-uv run --no-project python tool/yu-ris/extract_text.py \
+uv run --no-project python galtl/engines/yuris/extract_text.py \
     <游戏>/_yst/data/script/userscript/scenario2 <游戏>/script_text2
 ```
 
@@ -71,14 +71,14 @@ export YURI_HOME="E:/Software/galgame/yuri"
 
 # 方式 A：用 uv 临时环境（推荐，不建 venv）
 uv run --python 3.13 --with murmurhash2 --with xor_cipher --with deflate \
-    python tool/yu-ris/decompile_yuris.py <ysbin> <out>
+    python galtl/engines/yuris/decompile_yuris.py <ysbin> <out>
 
 # 方式 B：外部 venv（不想每次装包时）
 uv venv --python 3.13 E:/Software/galgame/yuri-venv
 uv pip install --python E:/Software/galgame/yuri-venv/Scripts/python.exe \
     murmurhash2 xor_cipher deflate
 E:/Software/galgame/yuri-venv/Scripts/python.exe \
-    tool/yu-ris/decompile_yuris.py <ysbin> <out>
+    galtl/engines/yuris/decompile_yuris.py <ysbin> <out>
 ```
 
 ## 文本产物格式

@@ -16,7 +16,7 @@ key 怎么来
 
 SBOX 与 ref_hist 放在 **每作一份** 的 key json 里，通过 `--key` 显式传入：
 
-    tool/kirikiri/key_saiminnikki.json
+    galtl/engines/kirikiri/key_saiminnikki.json
 
 这两个表都由该作的样本推出（SBOX 依赖引擎/保护壳版本，ref_hist 依赖文本语言与用字），
 换游戏不要直接复用，按下面的 `--build` 重推。
@@ -220,20 +220,20 @@ def main():
     ap.add_argument('--build', nargs=2, metavar=('ENC_DIR', 'PLAIN_DIR'),
                     help='从密文/明文对反推 SBOX')
     ap.add_argument('-o', '--out', help='--build 输出的 key json（必填）')
-    ap.add_argument('--key', help='解密用的 key json（每作一份，放在 tool/kirikiri/）')
+    ap.add_argument('--key', help='解密用的 key json（每作一份，放在 galtl/engines/kirikiri/）')
     ap.add_argument('enc_dir', nargs='?')
     ap.add_argument('out_dir', nargs='?')
     a = ap.parse_args()
 
     if a.build:
         if not a.out:
-            ap.error('--build 需要 -o <输出 json>，例如 tool/kirikiri/key_saiminnikki.json')
+            ap.error('--build 需要 -o <输出 json>，例如 galtl/engines/kirikiri/key_saiminnikki.json')
         build_sbox(a.build[0], a.build[1], a.out)
         return
     if not a.enc_dir or not a.out_dir:
         ap.error('需要 <密文目录> <输出目录>，或用 --build')
     if not a.key:
-        ap.error('需要 --key <key.json>；每作一份，放在 tool/kirikiri/，见 tool/kirikiri/README.md')
+        ap.error('需要 --key <key.json>；每作一份，放在 galtl/engines/kirikiri/，见 galtl/engines/kirikiri/README.md')
     sbox, ref = load_key(a.key)
     decrypt(a.enc_dir, a.out_dir, sbox, ref)
 

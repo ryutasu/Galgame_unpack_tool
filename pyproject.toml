@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "galtl"
+version = "0.1.0"
+description = "Galgame 漢化工作站：解包、對照翻譯、預覽、重新打包"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+gui = ["PySide6"]
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["galtl*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

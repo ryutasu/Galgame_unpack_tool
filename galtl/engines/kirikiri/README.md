@@ -41,7 +41,7 @@ dump 出 45 个明文 `.ks` 样本，逐字节配对建映射；发现各文件�
 
 | 作品 | key json |
 |---|---|
-| 催眠日記 | `tool/kirikiri/key_saiminnikki.json` |
+| 催眠日記 | `galtl/engines/kirikiri/key_saiminnikki.json` |
 
 纯标准库，系统 Python 即可。
 
@@ -51,14 +51,14 @@ dump 出 45 个明文 `.ks` 样本，逐字节配对建映射；发现各文件�
 cd A:/Galgame/_unpack-scenario
 
 # 1) 解密（original 整棵树 -> _plain，保持子目录）
-python tool/kirikiri/decrypt_ks.py 催眠日記/original 催眠日記/_plain \
-    --key tool/kirikiri/key_saiminnikki.json
+python galtl/engines/kirikiri/decrypt_ks.py 催眠日記/original 催眠日記/_plain \
+    --key galtl/engines/kirikiri/key_saiminnikki.json
 
 # 2) 抽纯对话（只处理 scenario/ 下的 61 个对话脚本；需要 UTF-8 副本时加 --utf8 <目录>）
-python tool/kirikiri/convert_ks.py 催眠日記/_plain/scenario 催眠日記/script_text
+python galtl/engines/kirikiri/convert_ks.py 催眠日記/_plain/scenario 催眠日記/script_text
 
 # 新游戏 / 有新明密文对时，重推一份本作专用的 key json，仍放本目录
-python tool/kirikiri/decrypt_ks.py --build <密文目录> <明文目录> -o tool/kirikiri/key_<slug>.json
+python galtl/engines/kirikiri/decrypt_ks.py --build <密文目录> <明文目录> -o galtl/engines/kirikiri/key_<slug>.json
 ```
 
 `--key` 必填；不传会直接报错提示。
@@ -69,7 +69,7 @@ python tool/kirikiri/decrypt_ks.py --build <密文目录> <明文目录> -o tool
 - `ref_hist` 是该作 `.ks` 明文的字节分布（UTF-16 日文下的 `00`/`30`/`2a`/`0d`/`0a`/`5b`/`5d`…），
   只给**没有 BOM** 的 `.ks` 兜底挑 key。换一部作品、语种或编码，分布就变了，硬套会挑错 key。
 
-所以文件名带作品名（`key_saiminnikki.json`），和代码一起放在 `tool/kirikiri/`——
+所以文件名带作品名（`key_saiminnikki.json`），和代码一起放在 `galtl/engines/kirikiri/`——
 像一份「按作登记的密钥库」，新增作品就多一个 `key_<slug>.json`，靠 `--key` 选，不会互相覆盖。
 真确认两作用同一套 SBOX 时，也可以共用同一个 json，但 `ref_hist` 仍建议各自重算。
 

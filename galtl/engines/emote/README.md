@@ -23,11 +23,11 @@ FreeMote 直接可读。FreeMote 自己也把这类识别为 `PsbType: "Scn"`。
 cd A:/Galgame/_unpack-scenario
 
 # 一条龙: scn/ 没反编译过时自动调 PsbDecompile（也可用 --scn-dir/--json-dir 换位置）
-python tool/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～" \
+python galtl/engines/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～" \
     --freemote "E:/Software/galgame/Ulysses-FreeMoteToolkit-v4.9.0"
 
 # _json/ 已存在时不需要 --freemote，直接提取
-python tool/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～"
+python galtl/engines/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～"
 ```
 
 想分两步手动跑也行：
@@ -35,7 +35,7 @@ python tool/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠�
 ```bash
 "E:/Software/galgame/Ulysses-FreeMoteToolkit-v4.9.0/PsbDecompile.exe" \
     "発情スイッチ ～美姉妹が催眠術に堕ちた先～/scn" -o "発情スイッチ ～美姉妹が催眠術に堕ちた先～/_json"
-python tool/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～"
+python galtl/engines/emote/extract_scn_text.py "発情スイッチ ～美姉妹が催眠術に堕ちた先～"
 ```
 
 `EmtConvert/EmtMake/FreeMoteViewer` 是 Emote 动画/预览用的，剧本场景用不上；

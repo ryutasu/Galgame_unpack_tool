@@ -33,8 +33,8 @@ DxLib MED (MDE0) 编译脚本解包器
     说话人/语音只在紧跟的下一句正文生效（显示后清空）。
 
 用法
-    uv run --no-project python tool/med/med.py "サイミンＺ/original" \
-        -o "サイミンＺ/_unpacked" --config tool/med/config_saiminz.json
+    uv run --no-project python galtl/engines/med/med.py "サイミンＺ/original" \
+        -o "サイミンＺ/_unpacked" --config galtl/engines/med/config_saiminz.json
 """
 import argparse
 import json

@@ -1,0 +1,80 @@
+"""引擎外掛介面。
+
+一個引擎 = 一個 Engine 子類，負責一種遊戲引擎從「遊戲目錄」到「可翻譯條目」再回到
+「可執行遊戲」的整條往返：
+
+    detect(game_dir)                     -> 信心分數 0.0~1.0，0 表示不是本引擎
+    unpack(game_dir, work_dir)           -> 把封包/加密腳本解到 work_dir（只讀 game_dir）
+    extract(work_dir)                    -> list[Entry]，每句一條，id 必須穩定
+    inject(work_dir, entries)            -> 把譯文寫回 work_dir 裡的腳本
+    repack(work_dir, out_dir)            -> 產出可放進遊戲目錄的封包/補丁到 out_dir
+    verify(work_dir)                     -> 往返校驗問題清單，空表示通過
+
+約定：
+- game_dir 永遠只讀；所有中間產物放 work_dir，所有成品放 out_dir。
+- Entry.id 由引擎決定，同一份遊戲重複 extract 必須得到相同 id（例如「腳本名#偏移」），
+  譯文合併（galtl.project.merge）靠它對齊。
+- 遊戲專屬資料（金鑰、章節表）不寫進引擎程式，走 options（對應原工具的 config_<slug>.json）。
+- verify 至少要做到：不改任何譯文時 extract → inject → repack 產物與原檔一致。
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any
+
+from .project import Entry
+
+
+class Engine(ABC):
+    name: str = ""          # 唯一識別，例如 "kirikiri"、"bgi"
+    title: str = ""         # 顯示名稱，例如 "KiriKiri2 / KAG"
+
+    def __init__(self, options: dict[str, Any] | None = None):
+        self.options = options or {}
+
+    @classmethod
+    @abstractmethod
+    def detect(cls, game_dir: Path) -> float: ...
+
+    @abstractmethod
+    def unpack(self, game_dir: Path, work_dir: Path) -> None: ...
+
+    @abstractmethod
+    def extract(self, work_dir: Path) -> list[Entry]: ...
+
+    @abstractmethod
+    def inject(self, work_dir: Path, entries: list[Entry]) -> None: ...
+
+    @abstractmethod
+    def repack(self, work_dir: Path, out_dir: Path) -> None: ...
+
+    @abstractmethod
+    def verify(self, work_dir: Path) -> list[str]: ...
+
+
+_REGISTRY: dict[str, type[Engine]] = {}
+
+
+def register(cls: type[Engine]) -> type[Engine]:
+    """類別裝飾器：@register 掛到全域登錄表。"""
+    if not cls.name:
+        raise ValueError(f"{cls.__name__} 缺少 name")
+    if cls.name in _REGISTRY and _REGISTRY[cls.name] is not cls:
+        raise ValueError(f"引擎名稱重複：{cls.name}")
+    _REGISTRY[cls.name] = cls
+    return cls
+
+
+def engines() -> dict[str, type[Engine]]:
+    return dict(_REGISTRY)
+
+
+def get(name: str) -> type[Engine]:
+    return _REGISTRY[name]
+
+
+def detect(game_dir: Path) -> list[tuple[float, type[Engine]]]:
+    """回傳所有 score > 0 的引擎，分數高的在前；GUI 取第一個並讓使用者可改選。"""
+    hits = [(cls.detect(Path(game_dir)), cls) for cls in _REGISTRY.values()]
+    return sorted((h for h in hits if h[0] > 0), key=lambda h: -h[0])

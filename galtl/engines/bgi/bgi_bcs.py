@@ -30,17 +30,17 @@ BGI (Buriko General Interpreter / Ethornell) 编译脚本解包器
         name(text) -> text -> message 带说话人的台词
         其他                          参数（窗口位置「中」、人名注册等），丢弃
 
-用法（在各自游戏目录下执行，脚本本体在 tool/bgi/）
+用法（在各自游戏目录下执行，脚本本体在 galtl/engines/bgi/）
     操心術０：
         cd 操心術０
-        uv run --no-project python ../../../tool/bgi/bgi_bcs.py
+        uv run --no-project python <repo>/galtl/engines/bgi/bgi_bcs.py
 
     操心術∞：
         cd 操心術∞
-        uv run --no-project python ../../../tool/bgi/bgi_bcs.py
+        uv run --no-project python <repo>/galtl/engines/bgi/bgi_bcs.py
 
     任意位置显式传参：
-        uv run --no-project python tool/bgi/bgi_bcs.py <游戏>/original -o <游戏>/_unpacked
+        uv run --no-project python galtl/engines/bgi/bgi_bcs.py <游戏>/original -o <游戏>/_unpacked
 
 参数
     src                 剧本目录，默认 ./original

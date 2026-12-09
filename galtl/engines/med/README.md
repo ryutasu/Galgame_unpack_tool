@@ -73,8 +73,8 @@ u16 行号 | u8 A | u8 opcode | (A-1) 字节操作数
 
 ```bash
 cd A:/Galgame/_unpack-scenario
-uv run --no-project python tool/med/med.py "サイミンＺ/original" \
-    -o "サイミンＺ/_unpacked" --config tool/med/config_saiminz.json
+uv run --no-project python galtl/engines/med/med.py "サイミンＺ/original" \
+    -o "サイミンＺ/_unpacked" --config galtl/engines/med/config_saiminz.json
 ```
 
 参数：
