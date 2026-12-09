@@ -127,8 +127,9 @@ def test_engine_roundtrip(tmp_path):
     eng.unpack(game, work)
     assert eng.verify(work) == []
     entries = eng.extract(work)
-    assert [e.id for e in entries] == ['scenario/first.ks#1', 'scenario/first.ks#4',
-                                       'scenario/first.ks#8', 'scenario/first.ks#10']
+    assert [e.id for e in entries] == [f'scenario/first.ks#{i}' for i in range(4)]
+    assert eng.legacy_ids(work) == {'scenario/first.ks#1': 'scenario/first.ks#0', 'scenario/first.ks#4': 'scenario/first.ks#1',
+                                    'scenario/first.ks#8': 'scenario/first.ks#2', 'scenario/first.ks#10': 'scenario/first.ks#3'}
     assert [e.id for e in eng.extract(work)] == [e.id for e in entries]   # id 穩定
 
     p = Project(proj, cls.name, str(game), entries=entries)
@@ -159,3 +160,28 @@ def test_engine_verify_catches_mismatch(tmp_path):
     eng.unpack(game, work)
     (game / 'data.xp3').write_bytes((game / 'data.xp3').read_bytes() + b'junk')
     assert eng.verify(work)
+
+
+def test_ids_stable_after_inject(tmp_path):
+    """回寫後把成品（原遊戲＋patch.xp3）重新 unpack+extract：條目數、順序、id 與原版相同。"""
+    import shutil
+    game, work, out = tmp_path / 'game', tmp_path / 'work', tmp_path / 'out'
+    make_game(game)
+    work.mkdir()
+    eng = KiriKiriEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    for e in entries:
+        e.target = '譯' + e.source + '\n第二行'      # 含換行
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    product = tmp_path / 'product'                   # GUI 的「完整遊戲資料夾」：複製原遊戲再覆蓋成品
+    shutil.copytree(game, product)
+    shutil.copytree(out, product, dirs_exist_ok=True)
+    assert (out / 'patch.xp3').exists()
+    work2 = tmp_path / 'work2'
+    work2.mkdir()
+    eng.unpack(product, work2)
+    again = eng.extract(work2)
+    assert [e.id for e in again] == [e.id for e in entries]
+    assert [e.source for e in again] == [e.target.replace('\n', '[r]') for e in entries]
