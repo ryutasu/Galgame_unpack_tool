@@ -102,6 +102,13 @@ def sprite_pos(s) -> QPoint | None:
     return None
 
 
+def preset_matches(label: str, data: dict, game: Path) -> bool:
+    """遊戲資料夾路徑裡出現設定檔的作品名或代號，就預先選它（使用者仍可改）。"""
+    path = str(game.resolve()).casefold()
+    keys = [label.split("（")[0], *data.get("games", [])]
+    return any(k and k.casefold() in path for k in keys)
+
+
 # ---- 套用到遊戲資料夾／還原（只複製與備份，絕不刪除） ----
 
 ADDED_LIST = "_added.json"  # 套用時遊戲裡原本沒有、由本工具新增的檔案
@@ -181,6 +188,7 @@ def move_out_added(game: Path, backup: Path, names: list[str]) -> Path:
 
 # ---- 輸出完整遊戲資料夾（原遊戲不動；成品覆蓋同名檔） ----
 
+CHARMAP_FILE = "galtl_charmap.json"  # 引擎打包時寫進 out/ 的借字表（原字 -> 借字），有它才需要借字字型
 EXCLUDE_KEY = "export_exclude"  # project.options：輸出完整遊戲時略過的路徑樣式，如 ["savedata/*", "*.sav"]
 
 
@@ -235,11 +243,12 @@ class EntryModel(QAbstractTableModel):
         self.all = entries
         self.filter()
 
-    def filter(self, scene=None, text="", status=None):
+    def filter(self, scene=None, text="", status=None, translator=None):
         self.beginResetModel()
         self.rows = [e for e in self.all
                      if (scene is None or e.scene == scene)
                      and (status is None or e.status == status)
+                     and (translator is None or e.translator == translator)
                      and (not text or text in e.source or text in e.target or text in e.speaker)]
         self.endResetModel()
 
@@ -257,11 +266,13 @@ class EntryModel(QAbstractTableModel):
         e = self.rows[index.row()]
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole):
-            return ["", e.speaker, e.source, e.target, STATUS_TEXT[e.status]][col]
+            return ["", e.speaker, e.source, e.target, status_text(e)][col]
         if role == Qt.DecorationRole and col == COL_VOICE and e.meta.get("voice"):
             return self.play_icon
         if role == Qt.ToolTipRole:
-            return "播放語音" if col == COL_VOICE and e.meta.get("voice") else f"{e.id}\n{e.note}".strip()
+            if col == COL_VOICE and e.meta.get("voice"):
+                return "播放語音"
+            return entry_details(e) if col == COL_STATUS else f"{e.id}\n{e.note}".strip()
         if role == Qt.ForegroundRole and col == COL_STATUS:
             return QColor(theme.STATUS_COLOR[e.status])
         if role == Qt.ForegroundRole and col == COL_SPEAKER:
@@ -288,6 +299,24 @@ class EntryModel(QAbstractTableModel):
         if rows:
             self.dataChanged.emit(self.index(min(rows), COL_STATUS), self.index(max(rows), COL_STATUS))
             self.edited.emit()
+
+
+def status_text(e: Entry) -> str:
+    """狀態欄：狀態、譯者、留言數。"""
+    s = STATUS_TEXT[e.status]
+    if e.translator:
+        s += f"\n{e.translator}"
+    if e.comments:
+        s += f"\n留言 {len(e.comments)}"
+    return s
+
+
+def entry_details(e: Entry) -> str:
+    lines = [e.id]
+    if e.translator or e.updated:
+        lines.append(f"譯者：{e.translator or '（未署名）'}　{e.updated.replace('T', ' ').rstrip('Z')}")
+    lines += [f"{c['author'] or '（未署名）'}：{c['text']}" for c in e.comments]
+    return "\n".join(lines)
 
 
 # ---- 場景清單：名稱、已譯/總數、細進度條 ----
@@ -445,6 +474,7 @@ class Task(QThread):
 # ---- 專案設定：目標語言 + 引擎 options（通用鍵值表單） ----
 
 LANG_KEY = "target_lang"  # 存在 project.options，引擎與檢查工具都讀這個鍵
+FONT_KEY = "font_name"    # 遊戲用字型名稱（借字字型的家族名）；支援的引擎打包時會改遊戲的字型設定，不支援就忽略
 LANGS = {"zh-Hant": "繁體中文", "zh-Hans": "簡體中文"}
 
 
@@ -462,13 +492,17 @@ class OptionsDialog(QDialog):
         lang_row = QHBoxLayout()
         lang_row.addWidget(QLabel("譯文目標語言"))
         lang_row.addWidget(self.lang)
-        lang_row.addStretch()
+        lang_row.addSpacing(16)
+        lang_row.addWidget(QLabel("遊戲用字型名稱"))
+        self.font_name = QLineEdit(options.get(FONT_KEY, ""), placeholderText="不改遊戲字型",
+                                   toolTip="借字字型的名稱；支援的引擎打包時會把遊戲字型設定換成它")
+        lang_row.addWidget(self.font_name, 1)
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["鍵", "值（JSON）"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         for k, v in options.items():
-            if k != LANG_KEY:
+            if k not in (LANG_KEY, FONT_KEY):
                 self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
         add, rm = QPushButton("新增"), QPushButton("刪除選取")
         add.clicked.connect(lambda: self.add_row("", ""))
@@ -500,6 +534,8 @@ class OptionsDialog(QDialog):
 
     def options(self) -> dict:
         out = {LANG_KEY: self.lang.currentData()}
+        if self.font_name.text().strip():
+            out[FONT_KEY] = self.font_name.text().strip()
         for r in range(self.table.rowCount()):
             key = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
             raw = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
@@ -538,6 +574,12 @@ class EditorPanel(QWidget):
         self.target.setPlaceholderText("在此輸入譯文…（Enter 存入並跳下一句，Shift+Enter 換行）")
         self.next_btn = QPushButton("存入並下一句", objectName="primary", toolTip="Enter")
         self.next_btn.clicked.connect(self.target.commit)
+        # 前後文：同場景的上一句、下一句（原文 → 譯文），可選取複製
+        self.prev_ctx, self.next_ctx, self.comments = (QLabel(objectName="context") for _ in range(3))
+        for w in (self.prev_ctx, self.next_ctx, self.comments):
+            w.setWordWrap(True)
+            w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.comment_edit = QLineEdit(placeholderText="留言給組員…（Enter 送出）")
         head = QHBoxLayout()
         head.addWidget(QLabel("原文", objectName="h2"))
         head.addWidget(self.info, 1)
@@ -548,9 +590,20 @@ class EditorPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 12)
         lay.addLayout(head)
+        lay.addWidget(self.prev_ctx)
         lay.addWidget(self.source, 2)
+        lay.addWidget(self.next_ctx)
         lay.addLayout(foot)
         lay.addWidget(self.target, 3)
+        lay.addWidget(self.comments)
+        lay.addWidget(self.comment_edit)
+
+    @staticmethod
+    def context(label: str, e: Entry | None) -> str:
+        if e is None:
+            return f"{label}：（無）"
+        who = f"{e.speaker}：" if e.speaker else ""
+        return f"{label}　{who}{e.source}" + (f"\n　　→ {e.target}" if e.target else "")
 
 
 # ---- 主視窗 ----
@@ -576,6 +629,7 @@ class MainWindow(QMainWindow):
         self.status_filter.addItem("全部狀態", None)
         for k, v in STATUS_TEXT.items():
             self.status_filter.addItem(v, k)
+        self.translator_filter = QComboBox(toolTip="依譯者篩選")
         self.model = EntryModel()
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -600,6 +654,7 @@ class MainWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.addWidget(self.search, 1)
         bar.addWidget(self.status_filter)
+        bar.addWidget(self.translator_filter)
         mid = QWidget(objectName="page")
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(12, 12, 12, 0)
@@ -634,6 +689,8 @@ class MainWindow(QMainWindow):
         self.scenes.currentRowChanged.connect(self.apply_filter)
         self.search.textChanged.connect(self.apply_filter)
         self.status_filter.currentIndexChanged.connect(self.apply_filter)
+        self.translator_filter.currentIndexChanged.connect(self.apply_filter)
+        self.editor.comment_edit.returnPressed.connect(self.add_comment)
         self.table.selectionModel().currentRowChanged.connect(self.update_preview)
         self.table.clicked.connect(lambda i: i.column() == COL_VOICE and self.play_voice(i.row()))
         self.preview.play_requested.connect(lambda: self.play_voice())
@@ -649,6 +706,8 @@ class MainWindow(QMainWindow):
         self.model.modelReset.connect(self.refit)
         for w in (self.table.viewport(), self.editor.source, self.editor.target):
             w.installEventFilter(self)  # Ctrl+滾輪調字級
+        self.name_asked = False
+        self.position: dict[int, int] = {}
         self.settings = QSettings("galtl", "gui")
         self.text_pt = int(self.settings.value("text_pt", TEXT_PT))
         self.apply_text_size()
@@ -690,6 +749,14 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act("匯入 CSV", "import", self.import_csv, tip="依 id 匯入譯文表（UTF-8 CSV）")
         act("匯出 CSV", "export", self.export_csv, tip="匯出譯文表，Excel 可直接開啟")
+        collab_menu = self.menuBar().addMenu("協作")
+        act("合併譯文", "merge", self.open_merge, menu=collab_menu,
+            tip="把組員的專案、譯文包或漢化版遊戲合併進本專案")
+        act("匯出譯文包…", "export", lambda: self.export_translations(), menu=collab_menu, toolbar=False,
+            tip="把你的譯文匯出成 .galtr 交給統整者")
+        act("產生借字字型…", "pack", lambda: self.make_font(), toolbar=False,
+            tip="打包用了借字表時，產生讓遊戲顯示中文的字型")
+        act("設定我的名稱…", "options", self.ask_user_name, menu=collab_menu, toolbar=False, needs_project=False)
         tb.addSeparator()
         file_menu.addSeparator()
         act("專案設定", "options", self.edit_options, tip="目標語言與引擎選項")
@@ -754,8 +821,10 @@ class MainWindow(QMainWindow):
         if presets:
             none = "不使用（之後可在專案設定填）"
             names = [none, *presets]
+            guess = next((i + 1 for i, (label, data) in enumerate(presets.items())
+                          if preset_matches(label, data, Path(game))), 0)
             pick, ok = QInputDialog.getItem(
-                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, 0, False)
+                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, guess, False)
             if not ok:
                 return
             options = None if pick == none else dict(presets[pick])
@@ -825,6 +894,7 @@ class MainWindow(QMainWindow):
         self.pixmaps.clear()
         self.loader.request(None, None, None, [])  # 取消上個專案排隊中的圖
         self.editing = None
+        self.position = {id(e): i for i, e in enumerate(p.entries)}  # 找同場景前後句
         self.model.set_entries(p.entries)
         self.fit_speaker_column()
         self.preview.load_settings(p.root)
@@ -839,6 +909,9 @@ class MainWindow(QMainWindow):
         if self.model.rowCount():
             self.table.selectRow(0)
         self.statusBar().showMessage(f"專案：{p.root}　共 {len(p.entries)} 句")
+        if not settings.user_name() and not self.name_asked:
+            self.name_asked = True
+            QTimer.singleShot(0, self.ask_user_name)  # 譯文會記下譯者，第一次開專案先問名字
 
     def edit_options(self):
         dlg = OptionsDialog(self.project.options, self)
@@ -868,11 +941,26 @@ class MainWindow(QMainWindow):
             self.scenes.addItem(item)
         self.scenes.setCurrentRow(row)
         self.scenes.blockSignals(False)
+        self.refresh_translators()
+
+    def refresh_translators(self):
+        f = self.translator_filter
+        cur = f.currentData()
+        names = sorted({e.translator for e in self.project.entries if e.status != "untranslated"})
+        f.blockSignals(True)
+        f.clear()
+        f.addItem("全部譯者", None)
+        for n in names:
+            f.addItem(n or "（未署名）", "=" + n)  # 加前綴：和「全部」的 None 區分，空字串也能選
+        f.setCurrentIndex(max(f.findData(cur), 0))
+        f.blockSignals(False)
 
     def apply_filter(self, *_):
         item = self.scenes.currentItem()
         scene = item.data(Qt.UserRole) if item and self.scenes.currentRow() > 0 else None
-        self.model.filter(scene, self.search.text(), self.status_filter.currentData())
+        who = self.translator_filter.currentData()
+        self.model.filter(scene, self.search.text(), self.status_filter.currentData(),
+                          None if who is None else who[1:])
 
     def selected_rows(self):
         return sorted({i.row() for i in self.table.selectionModel().selectedRows()})
@@ -931,12 +1019,80 @@ class MainWindow(QMainWindow):
     def load_editor(self, e: Entry):
         self.editing = e
         ed = self.editor
-        ed.info.setText(f"{e.speaker or '旁白'}　·　{STATUS_TEXT[e.status]}　·　{e.id}")
+        who = f"　·　{e.translator}" if e.translator else ""
+        ed.info.setText(f"{e.speaker or '旁白'}　·　{STATUS_TEXT[e.status]}{who}　·　{e.id}")
         ed.source.setPlainText(e.source)
+        prev, nxt = self.neighbors(e)
+        ed.prev_ctx.setText(ed.context("上一句", prev))
+        ed.next_ctx.setText(ed.context("下一句", nxt))
+        self.show_comments(e)
         ed.target.blockSignals(True)
         ed.target.setPlainText(e.target)
         ed.target.blockSignals(False)
         ed.target.document().setModified(False)
+
+    def show_comments(self, e: Entry):
+        box = self.editor.comments
+        box.setText("\n".join(f"{c['author'] or '（未署名）'}：{c['text']}" for c in e.comments))
+        box.setVisible(bool(e.comments))
+
+    def neighbors(self, e: Entry) -> tuple[Entry | None, Entry | None]:
+        es, i = self.project.entries, self.position.get(id(e))
+        if i is None:
+            return None, None
+        prev = es[i - 1] if i > 0 and es[i - 1].scene == e.scene else None
+        nxt = es[i + 1] if i + 1 < len(es) and es[i + 1].scene == e.scene else None
+        return prev, nxt
+
+    def add_comment(self):
+        text = self.editor.comment_edit.text().strip()
+        if not text or self.editing is None:
+            return
+        self.editing.add_comment(settings.user_name(), text)
+        self.editor.comment_edit.clear()
+        self.model.layoutChanged.emit()  # 狀態欄的留言數
+        self.show_comments(self.editing)
+        self.mark_dirty()
+
+    # ---- 協作 ----
+    def ask_user_name(self) -> bool:
+        name, ok = QInputDialog.getText(
+            self, "你的名稱", "譯文會記下譯者，方便組員合併。\n請輸入你在組裡的名稱（只存在這台電腦）：",
+            text=settings.user_name())
+        if ok and name.strip():
+            settings.set_user_name(name)
+            self.statusBar().showMessage(f"譯者名稱：{name.strip()}", 4000)
+            return True
+        return False
+
+    def export_translations(self, path=None):
+        if not self.save():
+            return None
+        if not settings.user_name() and not self.ask_user_name():
+            return None
+        user = settings.user_name()
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "匯出譯文包", str(Path.home() / f"{self.project.root.name}_{user}.galtr"), "譯文包 (*.galtr)")
+            if not path:
+                return None
+        n = self.project.export_translations(Path(path), user)
+        QMessageBox.information(self, "匯出譯文包", f"已匯出 {n} 句到：\n{path}\n\n把這個檔案交給統整者合併即可。"
+                                "\n譯文屬機密，請勿上傳到公開空間。")
+        return n
+
+    def open_merge(self):
+        from .merge import MergeDialog
+        if not self.save():
+            return None
+        dlg = MergeDialog(self.project, self)
+        dlg.exec()
+        if dlg.changed:  # 合併直接改了 project.entries，重新整理畫面
+            self.editing = None
+            self.model.set_entries(self.project.entries)
+            self.refresh_scenes()
+            self.apply_filter()
+        return dlg
 
     def commit_draft(self) -> bool:
         """把編輯框內容寫回目前這句；換句、存檔、打包、關窗前都會呼叫，打到一半的字不會丟。"""
@@ -1183,15 +1339,69 @@ class MainWindow(QMainWindow):
                           "打包完成，但校驗有問題" if problems else "打包完成",
                           (f"成品：{out}\n\n" + "\n".join(problems[:50])) if problems
                           else f"校驗通過。\n成品：{out}\n\n按「套用到遊戲資料夾」會先備份遊戲原檔再複製成品。", parent=self)
+        font_btn = box.addButton("產生借字字型…", QMessageBox.ActionRole) if (out / CHARMAP_FILE).exists() else None
+        if font_btn:
+            box.setInformativeText("這次的譯文用了借字表：遊戲要搭配借字字型才會顯示正確的中文，請按「產生借字字型」。")
         export_btn = box.addButton("輸出完整遊戲…", QMessageBox.AcceptRole)
         apply_btn = box.addButton("套用到遊戲資料夾", QMessageBox.ActionRole)
         box.addButton("只要補丁檔", QMessageBox.RejectRole)
         box.setDefaultButton(export_btn)
         box.exec()
-        if box.clickedButton() is export_btn:
+        if font_btn and box.clickedButton() is font_btn:
+            self.make_font()
+        elif box.clickedButton() is export_btn:
             self.export_game()
         elif box.clickedButton() is apply_btn:
             self.apply_to_game()
+
+    def make_font(self, src=None, family=None):
+        """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。"""
+        p = self.project
+        cmap_path = p.root / "out" / CHARMAP_FILE
+        if not cmap_path.exists():
+            QMessageBox.information(self, "產生借字字型", "這次打包沒有用到借字表，不需要借字字型。")
+            return None
+        if src is None:
+            src, _ = QFileDialog.getOpenFileName(self, "選擇中文字型檔（要有譯文用到的字）", "",
+                                                 "字型 (*.ttf *.otf *.ttc);;所有檔案 (*)")
+            if not src:
+                return None
+        if family is None:
+            family, ok = QInputDialog.getText(
+                self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名）：",
+                text=p.options.get(FONT_KEY) or "GalTL 漢化字型")
+            if not ok or not family.strip():
+                return None
+        family = family.strip()
+        charmap = json.loads(cmap_path.read_text(encoding="utf-8"))
+        safe = "".join(c for c in family if c not in '\\/:*?"<>|') or "font"
+        dest = p.root / "font" / (safe + (".otf" if Path(src).suffix.lower() == ".otf" else ".ttf"))
+
+        def run(step):
+            from galtl.tools.fontgen import build_font
+            step("產生借字字型中…", None)
+            dest.parent.mkdir(exist_ok=True)
+            return build_font(src, charmap, dest, family)
+
+        def done(missing):
+            renamed = p.options.get(FONT_KEY) != family
+            p.options[FONT_KEY] = family  # 專案設定的「遊戲用字型名稱」，打包時交給引擎
+            self.engine = engine.get(p.engine)(p.options)
+            self.mark_dirty()
+            self.save()
+            msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」）才會正確顯示中文。"
+                   f"\n已把專案設定的「遊戲用字型名稱」設為「{family}」：支援的引擎打包時會把遊戲字型換成它"
+                   + ("，請再按一次「打包輸出」。" if renamed else "。"))
+            if missing:
+                msg += f"\n\n這個字型缺少 {len(missing)} 個字，遊戲裡會顯示成借用字：\n" + "".join(missing[:200])
+            box = QMessageBox(QMessageBox.Warning if missing else QMessageBox.Information, "借字字型", msg, parent=self)
+            open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
+            box.addButton("關閉", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest.parent)))
+
+        return self.run_task("產生借字字型", run, done)
 
     def export_game(self, dest=None):
         """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。"""

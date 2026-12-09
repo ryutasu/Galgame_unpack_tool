@@ -46,6 +46,18 @@ QSplitter::handle {{ background: {LINE}; }}
 QSplitter::handle:horizontal {{ width: 1px; }}
 QListWidget, QTableView, QTableWidget {{ background: {PANEL}; border: none; outline: none; }}
 QListWidget {{ padding: 6px; }}
+QListWidget::item {{ padding: 4px; border-radius: 4px; }}
+QListWidget::item:selected {{ background: {RAISED}; color: {TEXT}; }}
+QTabWidget::pane {{ border: 1px solid {LINE}; border-radius: 8px; background: {INK}; top: -1px; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 7px 16px; border: none;
+                border-bottom: 2px solid transparent; }}
+QTabBar::tab:selected {{ color: {TEXT}; border-bottom-color: {SAKURA}; }}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+QScrollArea {{ background: transparent; border: none; }}
+QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QRadioButton {{ spacing: 8px; padding: 6px 0 2px 0; color: {MUTED}; }}
+QRadioButton:checked {{ color: {SAKURA}; }}
+QLabel#candidate {{ background: {RAISED}; border-radius: 6px; padding: 8px 10px; margin-left: 24px; font-size: 15px; }}
 QTableView {{ gridline-color: {LINE}; selection-background-color: {RAISED}; selection-color: {TEXT};
               alternate-background-color: #25273e; }}
 QTableView::item {{ padding: 4px 8px; }}
@@ -72,6 +84,7 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
 QLabel#h1 {{ font-size: 26px; font-weight: 700; }}
 QLabel#h2 {{ font-size: 15px; font-weight: 600; }}
 QLabel#muted {{ color: {MUTED}; }}
+QLabel#context {{ color: {MUTED}; padding: 2px 4px; }}
 QLabel#danger {{ color: {DANGER}; font-weight: 600; }}
 QGroupBox {{ border: 1px solid {LINE}; border-radius: 8px; margin-top: 14px; padding: 10px 8px 8px 8px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {MUTED}; }}
@@ -95,6 +108,7 @@ _PATHS = {
     "copy": "M9 9h11v11H9z M5 15H4V4h11v1",
     "apply": "M12 3v10 M8 9l4 4 4-4 M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
     "restore": "M4 12a8 8 0 1 0 2.4-5.7 M4 4v5h5",
+    "merge": "M6 3v4a5 5 0 0 0 5 5h2a5 5 0 0 1 5 5v4 M18 3v4a5 5 0 0 1-5 5 M3 18l3 3 3-3",
     "search": "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M20 20l-4-4",
 }
 
