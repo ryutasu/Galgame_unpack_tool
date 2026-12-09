@@ -245,6 +245,7 @@ key 穷举补上。
   - 存读档画面：`system/gamesystem/SysLoad.ks`、`SysSave.ks` 里的 `[font face=…]`。
   - 玩家在游戏内改过字体时会记在系统存档（`scflags.chDefaultFace`），会盖过 `userFace`；实测时用全新的存档目录。
   - 本作没有用预渲染字体（找不到 `mappfont`/`.tft`），所以不需要重做字形。
-- **建议做法**：先只放译文脚本实测；若缺字（方块）或字形难看，把 `KAGConfig.tjs` 的 `userFace` 改成 Windows 内建的
-  中日文字体（如「Microsoft JhengHei」或「微軟正黑體」），连同 SysLoad/SysSave 的 `face` 一起，在 inject 之后、repack 之前手动放进 `work/patch/`（inject 会清空该资料夹）。
-  目前工具只回写 `.ks`，`.tjs` 要手动改。
+- **建议做法**：先只放译文脚本实测；若缺字（方块）或字形难看，在专案选项设 `font_name`（如「Microsoft JhengHei」或「微軟正黑體」）。
+  repack 会自动把所有 `.tjs` 的 `userFace = "…"` 和 `.ks` 的 `[font/deffont face=…]`、`@font face=…` 换成该字体并放进 patch
+  （纯文字替换，只认字面值，不执行 TJS；有译文的脚本以译文版本为底）。`.tjs` 里找不到 `userFace` 字面设定时 verify 会回报。
+  没有任何译文时也能只出字体 patch，方便先测字体。
