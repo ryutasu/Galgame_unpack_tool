@@ -19,6 +19,7 @@ options：
 from __future__ import annotations
 
 import json
+import struct
 from pathlib import Path
 
 from ...engine import Engine, register
@@ -46,12 +47,13 @@ def make_charmap(entries: list[Entry], encoding: str = "cp932") -> dict[str, str
     return bgi_inject.build_charmap([t for e in entries for t in (e.source, e.target)], encoding)
 
 
-def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list[str]:
+def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list:
     """套用 preview.stand 設定處理一次立繪指令，更新畫面上的角色並回傳立繪檔名（由後往前）。
 
     cfg：cmd 指令名、args 字串參數個數、key 角色參數位置、name 檔名樣板（{n} 為第 n 個參數）、
     map {位置: {值: 替換}}、default {位置: 預設}、keep [位置]（空白時沿用該角色上次的值，退場也保留）、
-    exit_if_empty 該參數空白＝角色退場、clear_if_empty 該參數空白＝全部退場。
+    exit_if_empty 該參數空白＝角色退場、clear_if_empty 該參數空白＝全部退場、
+    x {"arg": 位置參數, "offsets": {位置: 相對畫面中央的水平位移}}（有設時回傳 {"name", "dx"}）。
     """
     key = args[cfg.get("key", 0)]
     if "clear_if_empty" in cfg and not args[cfg["clear_if_empty"]]:
@@ -67,7 +69,11 @@ def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list[str]:
                 v = (last.get(k) if k in keep else None) or cfg.get("default", {}).get(k, "")
             cur[k] = last[k] = v
         chars[key] = cur
-    return [cfg["name"].format(*(c[str(k)] for k in range(len(c)))) for c in chars.values()]
+    names = [cfg["name"].format(*(c[str(k)] for k in range(len(c)))) for c in chars.values()]
+    if "x" not in cfg:
+        return names
+    pos = str(cfg["x"]["arg"])
+    return [{"name": n, "dx": cfg["x"]["offsets"].get(c[pos], 0)} for n, c in zip(names, chars.values())]
 
 
 @register
@@ -128,7 +134,7 @@ class BgiEngine(Engine):
         preview = self.options.get("preview", {})
         stand = preview.get("stand")
         for r, cmds in preview.items():
-            if r == "stand":
+            if r in ("stand", "screen"):
                 continue
             for c in cmds:
                 c, n = (c, 1) if isinstance(c, str) else c
@@ -168,7 +174,12 @@ class BgiEngine(Engine):
                     elif r in ("voice", "bg"):
                         state[r] = arg or (state[r] if r == "bg" else None)
                 if w == "message" and i and role.get(seq[i - 1][1]) == "dialogue" and seq[i - 1][1] not in scene:
-                    scene[seq[i - 1][1]] = {k: (list(v) if k == "sprites" else v) for k, v in state.items() if v}
+                    snap = {k: v for k, v in state.items() if v and k != "sprites"}
+                    if preview.get("screen"):
+                        snap["screen"] = list(preview["screen"])
+                    if state["sprites"]:
+                        snap["sprites"] = [self._place(work_dir, sp, preview.get("screen")) for sp in state["sprites"]]
+                    scene[seq[i - 1][1]] = snap
                 if w == "message":
                     state["voice"] = None
 
@@ -185,6 +196,39 @@ class BgiEngine(Engine):
                     note="" if r != "other" else "非台詞（選項/UI/參數），確認用途再譯"))
         self.report("抽取完成", 1.0)
         return out
+
+    def _place(self, work_dir, sp, screen):
+        """{"name", "dx"} → {"name", "x", "y"}（左上角，遊戲解析度像素；水平置中加位移、腳底貼齊下緣）。
+
+        shortcut: 下緣對齊是推定，avgsystem 只看得到水平位移；拿到遊戲截圖對照後再修正。
+        沒設 screen 或讀不到圖片尺寸時退回純檔名。"""
+        if not isinstance(sp, dict):
+            return sp
+        size = self._img_size(work_dir, sp["name"]) if screen else None
+        if not size:
+            return sp["name"]
+        return {"name": sp["name"], "x": (screen[0] - size[0]) // 2 + sp["dx"], "y": screen[1] - size[1]}
+
+    def _img_size(self, work_dir, name):
+        cache = self.__dict__.setdefault("_sizes", {})
+        if name not in cache:
+            cache[name] = None
+            hit = self._info(work_dir).get("index", {}).get(name.lower())
+            if hit:
+                arc, off, size = hit
+                with open(Path(self._info(work_dir)["game_dir"]) / arc, "rb") as fh:
+                    fh.seek(off)
+                    head = fh.read(min(size, 64))
+                if head.startswith(bgi_res.DSC_MAGIC):
+                    with open(Path(self._info(work_dir)["game_dir"]) / arc, "rb") as fh:
+                        fh.seek(off)
+                        head = bgi_res.dsc_decompress(fh.read(size), limit=32)
+                if head.startswith(bgi_res.CBG_MAGIC):
+                    cache[name] = struct.unpack_from("<HH", head, 0x10)
+                elif len(head) >= 16 and head[8:16] == bytes(8):  # 無標頭位圖：寬、高、bpp、8 個 0
+                    w, h, bpp = struct.unpack_from("<HHI", head)
+                    cache[name] = (w, h) if w and h and bpp in (8, 24, 32) else None
+        return cache[name]
 
     def inject(self, work_dir, entries):
         work_dir = Path(work_dir)
