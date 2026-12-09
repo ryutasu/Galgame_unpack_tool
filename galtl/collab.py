@@ -166,7 +166,8 @@ def from_translations(path: Path, name: str | None = None) -> Source:
 def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] | None = None) -> Source:
     """從已打包的漢化版遊戲抽出譯文：用主專案的引擎解包抽取，同場景內依順序對齊。
 
-    charmap 是「原字 -> 借字」表，預設用主專案 options["charmap"]；抽出的文字會反向還原。
+    charmap 是「原字 -> 借字」表，預設讀遊戲資料夾的 galtl_charmap.json，沒有再用主專案 options["charmap"]（dict 時）；
+    抽出的文字會反向還原。
     場景條目數不同就整個場景略過（列入 unaligned），避免錯位。
     """
     from . import engine
@@ -175,8 +176,12 @@ def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] 
     with tempfile.TemporaryDirectory() as work:
         eng.unpack(Path(game_dir), Path(work))
         theirs = eng.extract(Path(work))
-    undo = str.maketrans({v: k for k, v in (charmap if charmap is not None
-                                            else main.options.get("charmap") or {}).items()})
+    if charmap is None:  # 打包時引擎把實際套用的借字表放在遊戲根目錄的 galtl_charmap.json
+        f = Path(game_dir) / "galtl_charmap.json"
+        opt = main.options.get("charmap")
+        charmap = (json.loads(f.read_text(encoding="utf-8")) if f.is_file()
+                   else opt if isinstance(opt, dict) else {})
+    undo = str.maketrans({v: k for k, v in charmap.items()})
     mine_by_scene, theirs_by_scene = _group(main.entries), _group(theirs)
     recs, unaligned = {}, []
     for scene, mine in mine_by_scene.items():

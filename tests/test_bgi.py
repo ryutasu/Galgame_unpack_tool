@@ -660,6 +660,13 @@ def test_reextract_translated_game(tmp_path):
     cmap = str.maketrans(json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
     assert [e.source for e in again] == [e.target.translate(cmap) for e in entries]
 
+    # 組長從漢化版資料夾收回譯文：借字依資料夾裡的 galtl_charmap.json 還原
+    from galtl.collab import from_game
+    from galtl.project import Project
+    main = Project(tmp_path / "proj", "bgi", entries=eng.extract(work))
+    src = from_game(main, tmp_path / "game2", "組員")
+    assert src.unaligned == [] and {r.target for r in src.records.values()} == {"这是译文", "名"}
+
 
 def test_merge_legacy_ids():
     from galtl.project import merge
