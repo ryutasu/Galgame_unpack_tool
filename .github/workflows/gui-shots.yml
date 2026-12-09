@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[gui]"
+      - run: pip install -e ".[gui,dev]"
       - name: 下載 Noto Sans TC（使用者電腦上有裝，重現改前的字型選擇）
         shell: pwsh
         run: Invoke-WebRequest "https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf" -OutFile NotoSansTC.ttf
