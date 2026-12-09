@@ -110,3 +110,10 @@ def test_progress_and_resource_defaults(tmp_path):
     assert seen == [("解包", 0.5), ("掃描", None)]
     LinesEngine().report("沒人聽也不出錯", 1.0)
     assert eng.resource(tmp_path, "bg01") is None  # 預設不提供預覽資源
+
+
+def test_presets_from_config_files():
+    assert LinesEngine.presets() == {}  # tests/ 底下沒有 config_*.json
+    bgi = engine.get("bgi").presets()
+    label = next(k for k in bgi if k.startswith("houkago"))
+    assert "preview" in bgi[label]

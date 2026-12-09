@@ -60,6 +60,7 @@ class GameCanvas(QWidget):
         self.sprites: list[QPixmap] = []
         self.box_image: QPixmap | None = None
         self.box_rect: QRect | None = None          # 引擎給的對話框位置；None = 依文字區域推算
+        self.loading = False                         # 資源還在背景解碼
         self.game_font = QFont()                     # 不用 setFont：全域 QSS 會蓋掉元件字型
 
     def text_font(self) -> QFont:
@@ -139,6 +140,16 @@ class GameCanvas(QWidget):
             p.setPen(QPen(QColor(theme.DANGER), 2, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             p.drawRect(text.adjusted(-6, -4, 6, 4))
+        if self.loading:
+            p.resetTransform()
+            p.setClipping(False)
+            p.setFont(self.font())
+            tag = QRect(10, 10, QFontMetrics(self.font()).horizontalAdvance("預覽圖載入中…") + 24, 28)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(15, 16, 32, 200))
+            p.drawRoundedRect(tag, 8, 8)
+            p.setPen(QColor(theme.SAKURA))
+            p.drawText(tag, Qt.AlignCenter, "預覽圖載入中…")
 
 
 def _spin(lo, hi, step=1, suffix=""):
@@ -220,6 +231,8 @@ class PreviewPanel(QWidget):
         if self.path and self.path.exists():
             s.update(json.loads(self.path.read_text(encoding="utf-8")))
         self.settings = s
+        self.res_auto = bool(self.path) and not (self.path.exists() and "res" in json.loads(
+            self.path.read_text(encoding="utf-8")))  # 沒存過解析度：第一張背景到了就照它的尺寸
         for w in self.controls:
             w.blockSignals(True)
         if s["font"]:
@@ -275,15 +288,31 @@ class PreviewPanel(QWidget):
 
     # ---- 內容 ----
     def set_scene(self, source="", target="", speaker="", bg=None, sprites=(), box_image=None, box_rect=None,
-                  has_voice=False):
+                  has_voice=False, loading=False):
         """引擎資源優先；引擎沒給對話框底圖時用使用者手動指定的。"""
         self.source, self.target = source, target
+        if self.res_auto and bg is not None and not bg.isNull():
+            self.adopt_resolution(bg.width(), bg.height())
         c = self.canvas
         c.speaker, c.bg, c.sprites = speaker, bg, list(sprites)
         c.box_image = box_image or self.manual_box
         c.box_rect = box_rect
+        c.loading = loading
         self.play_btn.setEnabled(has_voice)
         self.refresh()
+
+    def adopt_resolution(self, w, h):
+        """把預設版面依比例換到遊戲實際解析度，並存起來（之後不再自動改）。"""
+        self.res_auto = False
+        k = w / self.DEFAULTS["res"][0]
+        x, y, tw = self.DEFAULTS["text"]
+        for box, v in ((self.res_w, w), (self.res_h, h), (self.tx, round(x * k)),
+                       (self.ty, round(h - (self.DEFAULTS["res"][1] - y) * k)), (self.tw, round(tw * k)),
+                       (self.size, max(round(self.DEFAULTS["size"] * k), 8))):
+            box.blockSignals(True)
+            box.setValue(v)
+            box.blockSignals(False)
+        self.apply()
 
     def refresh(self):
         c = self.canvas

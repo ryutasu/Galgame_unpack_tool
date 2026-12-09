@@ -54,7 +54,7 @@ def make_game(tmp_path, rich=False):
     if rich:
         (game / "x.rich").touch()
         (game / "res").mkdir()
-        for name, size in (("bg.png", (1280, 720)), ("girl.png", (400, 700))):
+        for name, size in (("bg.png", (800, 600)), ("girl.png", (400, 700))):
             img = QImage(*size, QImage.Format_RGB32)
             img.fill(QColor("#556"))
             img.save(str(game / "res" / name))
@@ -169,7 +169,9 @@ def test_backup_and_csv(win, tmp_path, monkeypatch):
 def test_preview_with_engine_resources_and_voice(qtbot, tmp_path, monkeypatch):
     w = open_win(qtbot, tmp_path, RichEngine)
     c = w.preview.canvas
-    assert c.bg is not None and len(c.sprites) == 1          # 找不到的立繪略過
+    qtbot.waitUntil(lambda: not w.loader.busy() and c.bg is not None, timeout=5000)  # 圖在背景載入
+    assert len(c.sprites) == 1 and not c.loading          # 找不到的立繪略過
+    assert c.res == (800, 600) and w.preview.tw.value() < 1060  # 沒設過解析度：照背景尺寸換算版面
     assert c.box_rect.width() == 1240 and w.preview.play_btn.isEnabled()
     assert w.model.data(w.model.index(0, COL_VOICE), Qt.DecorationRole) is not None
 
@@ -225,3 +227,18 @@ def test_options_dialog(qtbot):
                            "repack": "arc"}
     d.lang.setCurrentIndex(d.lang.findData("zh-Hans"))
     assert d.options()[LANG_KEY] == "zh-Hans"
+
+
+def test_presets_passed_to_new_project(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(LinesEngine, "presets", classmethod(lambda cls: {"demo": {"k": 1}}))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    game = make_game(tmp_path)
+    monkeypatch.setattr("galtl.gui.app.QFileDialog.getExistingDirectory",
+                        lambda *a: str(game) if "遊戲" in a[1] else str(tmp_path / "proj"))
+    monkeypatch.setattr("galtl.gui.app.engine.detect", lambda d: [(1.0, LinesEngine)])
+    picks = iter([0, 1])  # 第一個引擎、第一個設定檔
+    monkeypatch.setattr("galtl.gui.app.QInputDialog.getItem", lambda *a: (a[3][next(picks)], True))
+    w.ask_game()
+    qtbot.waitUntil(lambda: w.project is not None, timeout=5000)
+    assert w.project.options == {"k": 1}

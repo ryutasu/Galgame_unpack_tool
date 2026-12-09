@@ -1,0 +1,33 @@
+name: Windows 版
+# 打包免安裝的 Windows 視窗程式，從這次執行的 Artifacts 下載 GalgameTL-windows.zip
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ".[gui]" pyinstaller
+      - name: PyInstaller 打包
+        run: >
+          pyinstaller --noconfirm --windowed --name GalgameTL
+          --collect-submodules galtl --collect-data galtl
+          packaging/galtl_gui.py
+      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體）
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $p = Start-Process dist/GalgameTL/GalgameTL.exe -ArgumentList "--self-test" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "self-test 失敗：$($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GalgameTL-windows
+          path: dist/GalgameTL/
+          retention-days: 30
