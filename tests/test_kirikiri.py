@@ -115,6 +115,32 @@ def test_ks_apply(enc):
         ks.apply(raw, {3: ('違う原文', 'x')})
 
 
+def test_ks_apply_rejects_tag_mismatch_without_leaking_text():
+    raw = ks.encode('甲[l]乙[p]\r\n', 'utf-16-le-bom')
+    assert b'A' in ks.apply(raw, {0: ('甲[l]乙', 'A[l]B\nC')})           # [r] 可自由增減
+    assert '[[' in ks.decode(ks.apply(raw, {0: ('甲[l]乙', 'A[[x][l]B')}))[0]   # 字面 [ 寫成 [[
+    for bad in ('A[x]B', 'AB', 'A[l]B[l]C'):
+        with pytest.raises(ValueError) as err:
+            ks.apply(raw, {0: ('甲[l]乙', bad)})
+        assert '#0' in str(err.value) and bad not in str(err.value) and '甲' not in str(err.value)
+
+
+def test_ks_mode2_compressed():
+    text = '[p]こんにちは\r\n'
+    raw = ks.encode(text, 'krkr-mode2')
+    assert raw[:5] == b'\xfe\xfe\x02\xff\xfe' and ks.decode(raw) == (text, 'krkr-mode2')
+
+
+def test_bad_inputs_do_not_hang(tmp_path):
+    from galtl.engines.kirikiri import tlg
+    with pytest.raises(tlg.TlgError):
+        tlg._golomb(b'\x00', 10)                       # 截斷的 Golomb 資料
+    bad = tmp_path / 'loop.xp3'                         # 索引續段偏移指回自己
+    bad.write_bytes(xp3.MAGIC + struct.pack('<Q', 19) + bytes([0x80]) + struct.pack('<QQ', 0, 19))
+    with pytest.raises(xp3.Xp3Error):
+        xp3.Archive(str(bad))
+
+
 def test_engine_roundtrip(tmp_path):
     game, work, out, proj = tmp_path / 'game', tmp_path / 'work', tmp_path / 'out', tmp_path / 'proj'
     make_game(game)
@@ -141,14 +167,24 @@ def test_engine_roundtrip(tmp_path):
     eng.repack(work, out)
 
     with xp3.Archive(str(out / 'patch.xp3')) as a:
-        assert [e.name for e in a.entries] == ['first.ks']
+        assert [e.name for e in a.entries] == ['first.ks', 'galtl_patch']
         text, enc = ks.decode(a.read(a.entries[0]))
     assert enc == 'utf-16-le-bom' and '[cm]早安，[r]世界。[l][r]\r\n' in text
     assert (game / 'data.xp3').read_bytes() == before                    # 遊戲目錄不動
 
-    # 已有 patch.xp3 的遊戲 → 產出 patch2.xp3
+    # 遊戲資料夾已放入自家補丁：重打包沿用 patch.xp3 覆蓋；重新解包略過它，原文不被譯文取代
     (game / 'patch.xp3').write_bytes((out / 'patch.xp3').read_bytes())
     eng.repack(work, out)
+    assert sorted(p.name for p in out.iterdir()) == ['patch.xp3']
+    work2 = tmp_path / 'work2'
+    work2.mkdir()
+    eng.unpack(game, work2)
+    assert [e.source for e in eng.extract(work2)] == [e.source for e in entries]
+    # 遊戲原本就有（別人的）patch.xp3 → 解包時納入，成品改用 patch2.xp3
+    xp3.write(str(game / 'patch.xp3'), [(xp3.new_entry('other.txt'), b'x')])
+    eng.unpack(game, work2)
+    eng.inject(work2, p.entries)
+    eng.repack(work2, out)
     assert (out / 'patch2.xp3').exists()
 
 
@@ -181,7 +217,57 @@ def test_ids_stable_after_inject(tmp_path):
     assert (out / 'patch.xp3').exists()
     work2 = tmp_path / 'work2'
     work2.mkdir()
-    eng.unpack(product, work2)
+    KiriKiriEngine({'allow_patched': True}).unpack(product, work2)   # collab.from_game 收回譯文時自家補丁照解
     again = eng.extract(work2)
     assert [e.id for e in again] == [e.id for e in entries]
     assert [e.source for e in again] == [e.target.replace('\n', '[r]') for e in entries]
+
+
+def test_later_archive_overrides_by_basename(tmp_path):
+    """後面封包（或同包後面條目）的同檔名 .ks/.tjs 覆蓋前面的。"""
+    game, work = tmp_path / 'g', tmp_path / 'w'
+    game.mkdir()
+    work.mkdir()
+    u16 = lambda t: ks.encode(t, 'utf-16-le-bom')
+    xp3.write(str(game / 'data.xp3'), [
+        (xp3.new_entry('scenario/a.ks'), u16('舊[p]\r\n')),
+        (xp3.new_entry('system/Config.tjs'), u16('userFace = "old";\r\n')),
+        (xp3.new_entry('other/b.ks'), u16('乙[p]\r\n')), (xp3.new_entry('more/b.ks'), u16('丙[p]\r\n'))])
+    xp3.write(str(game / 'patch.xp3'), [
+        (xp3.new_entry('a.ks'), u16('新[p]\r\n')), (xp3.new_entry('Config.tjs'), u16('fixed;\r\nuserFace = "x";\r\n'))])
+    eng = KiriKiriEngine({'font_name': 'F'})
+    eng.unpack(game, work)
+    es = eng.extract(work)
+    assert [(e.id, e.source) for e in es if e.id.startswith('scenario')] == [('scenario/a.ks#0', '新')]
+    assert ks.decode(eng._font_files(work, {})['Config.tjs'])[0] == 'fixed;\r\nuserFace = "F";\r\n'
+    eng.repack(work, tmp_path / 'o')
+    assert (tmp_path / 'o' / 'patch2.xp3').exists()
+    assert [e.id for e in es if e.id.endswith('b.ks#0')] == ['other/b.ks#0']   # 同檔名只留一份（後者內容）
+    assert [e.source for e in es if e.id == 'other/b.ks#0'] == ['丙']
+
+
+def test_unknown_filter_is_an_error(tmp_path):
+    game, work = tmp_path / 'g', tmp_path / 'w'
+    game.mkdir()
+    work.mkdir()
+    xp3.write(str(game / 'data.xp3'), [(xp3.new_entry('a.ks'), ks.encode('甲[p]\r\n', 'utf-16-le-bom'))],
+              filt={'shift': 3, 'add': 0, 'inv': False})
+    with pytest.raises(ValueError, match='tpm'):
+        _unpack_without_candidates(game, work)
+
+
+def _unpack_without_candidates(game, work):
+    saved = xp3.FILTER_CANDIDATES[:]
+    xp3.FILTER_CANDIDATES[:] = []          # 模擬公式不在已知清單內
+    try:
+        KiriKiriEngine().unpack(game, work)
+    finally:
+        xp3.FILTER_CANDIDATES[:] = saved
+
+
+def test_base_rejects_escape():
+    from galtl.engines.kirikiri.engine import _base
+    assert _base('a/b\\c.png') == 'c.png'
+    for bad in ('a\\..', 'a/', '..'):
+        with pytest.raises(ValueError):
+            _base(bad)

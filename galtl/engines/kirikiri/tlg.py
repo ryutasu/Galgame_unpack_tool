@@ -167,6 +167,8 @@ class _Bits:
         """數到下一個 1 為止的 0 的個數，並吃掉那個 1。"""
         n = 0
         while True:
+            if self.i >= len(self.d):     # 截斷的資料永遠讀到 0，不擋會無窮迴圈
+                raise TlgError('Golomb 資料不足')
             t = self.fetch() & 0xfff
             if t:
                 z = (t & -t).bit_length() - 1
