@@ -438,12 +438,31 @@ def test_real_game_roundtrip(tmp_path):
     for f in (work / "orig").iterdir():
         assert (work / "scripts" / f.name).read_bytes() == f.read_bytes()
     line = next(e for e in entries if e.meta["role"] == "dialogue")
-    line.target = "测试译文"  # 含 CP932 沒有的字 → 自動借字
+    line.target = "测试译文"  # 假譯文，含 CP932 沒有的字 → 自動借字
     eng.inject(work, entries)
     eng.repack(work, out)
     arc = BgiEngine()._info(work)["source"][line.scene]
-    assert sorted(f.name for f in out.iterdir()) == sorted([arc, "charmap.tsv"])
+    assert sorted(f.name for f in out.iterdir()) == sorted([arc, "charmap.tsv", "galtl_charmap.json"])
     assert eng.verify(work) == []
+    # 每隔幾句填假譯文 → 重建 → 對漢化後的資料夾重新抽取，id 與順序不變
+    for e in entries[::7]:
+        e.target = "测试" if e.meta["role"] != "name" else "名"
+    eng.inject(work, entries)
+    for f in out.iterdir():
+        f.unlink()
+    eng.repack(work, out)
+    assert eng.verify(work) == []
+    game2, work2 = tmp_path / "game2", tmp_path / "work2"
+    game2.mkdir(), work2.mkdir()
+    for f in game.glob("*.arc"):
+        (game2 / f.name).symlink_to(f)
+    for f in out.glob("*.arc"):
+        (game2 / f.name).unlink()
+        (game2 / f.name).write_bytes(f.read_bytes())
+    eng2 = BgiEngine()
+    eng2.unpack(game2, work2)
+    again = eng2.extract(work2)
+    assert [(e.id, e.meta["role"]) for e in again] == [(e.id, e.meta["role"]) for e in entries]
     for arc in game.glob("*.arc"):
         if arc.stat().st_size < 4 << 20:
             data = arc.read_bytes()
@@ -456,17 +475,17 @@ def test_stand_rules():
            "exit_if_empty": 1, "clear_if_empty": 0, "map": {"7": {"中": "0", "遠": "1"}},
            "default": {"4": "0", "5": "0", "7": "0"}, "keep": [5, 7]}
     chars, mem = {}, {}
-    assert _stand(cfg, ["YZ", "0", "2", "0", "1", "1", "center", "遠"], chars, mem) == ["YZ0_120_1_1"]
+    assert _stand(cfg, ["AA", "0", "2", "0", "1", "1", "center", "遠"], chars, mem) == ["AA0_120_1_1"]
     # 差分1 空白→預設 0；差分2、遠近空白→沿用
-    assert _stand(cfg, ["YZ", "1", "3", "3", "", "", "", ""], chars, mem) == ["YZ1_033_1_1"]
-    assert _stand(cfg, ["MN", "0", "0", "1", "", "", "left", "中"], chars, mem) == ["YZ1_033_1_1", "MN0_001_0_0"]
-    assert _stand(cfg, ["YZ", "", "", "", "", "", "", ""], chars, mem) == ["MN0_001_0_0"]  # 退場
-    assert _stand(cfg, ["YZ", "0", "0", "0", "", "", "", ""], chars, mem)[-1] == "YZ0_000_1_1"  # 退場後仍沿用
+    assert _stand(cfg, ["AA", "1", "3", "3", "", "", "", ""], chars, mem) == ["AA1_033_1_1"]
+    assert _stand(cfg, ["BB", "0", "0", "1", "", "", "left", "中"], chars, mem) == ["AA1_033_1_1", "BB0_001_0_0"]
+    assert _stand(cfg, ["AA", "", "", "", "", "", "", ""], chars, mem) == ["BB0_001_0_0"]  # 退場
+    assert _stand(cfg, ["AA", "0", "0", "0", "", "", "", ""], chars, mem)[-1] == "AA0_000_1_1"  # 退場後仍沿用
     assert _stand(cfg, [""] * 8, chars, mem) == []  # 全部退場
 
 
 def test_stand_in_extract(tmp_path):
-    seq = ["YZ", "0", "2", "0", "", "", "center", "中", "stand", "", "", "こんにちは。", "message",
+    seq = ["AA", "0", "2", "0", "", "", "center", "中", "stand", "", "", "こんにちは。", "message",
            "", "", "", "", "", "", "", "", "stand", "", "", "静かな夜。", "message"]
     game, work = tmp_path / "game", tmp_path / "work"
     game.mkdir(), work.mkdir()
@@ -477,29 +496,174 @@ def test_stand_in_extract(tmp_path):
     eng = BgiEngine(cfg)
     eng.unpack(game, work)
     by = {e.source: e for e in eng.extract(work)}
-    assert by["こんにちは。"].meta["sprites"] == ["YZ0_020_0_0"]
+    assert by["こんにちは。"].meta["sprites"] == ["AA0_020_0_0"]
     assert "sprites" not in by["静かな夜。"].meta
 
 
 def test_stand_positions(tmp_path):
-    seq = ["YZ", "0", "2", "0", "", "", "left", "中", "stand", "", "", "こんにちは。", "message",
-           "MN", "1", "0", "0", "", "", "", "", "stand", "", "", "静かな夜。", "message"]
+    seq = ["AA", "0", "2", "0", "", "", "left", "中", "stand", "", "", "こんにちは。", "message",
+           "BB", "1", "0", "0", "", "", "", "", "stand", "", "", "静かな夜。", "message"]
     game, work = tmp_path / "game", tmp_path / "work"
     game.mkdir(), work.mkdir()
     sprite = cbg_compress(4, 6, 32, _pixels(4, 6, 4))
     raw = struct.pack("<HHI", 2, 3, 24) + bytes(8) + _pixels(2, 3, 3)
     (game / "data01.arc").write_bytes(bgi_arc.write([("s1", bcs_of(seq))]))
-    (game / "data02.arc").write_bytes(bgi_arc.write([("yz0_020_0_0", sprite), ("mn1_000_0_0", dsc_compress(raw))]))
+    (game / "data02.arc").write_bytes(bgi_arc.write([("aa0_020_0_0", sprite), ("bb1_000_0_0", dsc_compress(raw))]))
     stand = {"cmd": "stand", "args": 8, "name": "{0}{1}_{4}{2}{3}_{5}_{7}", "exit_if_empty": 1,
              "clear_if_empty": 0, "map": {"7": {"中": "0"}}, "default": {"4": "0", "5": "0", "7": "0"},
              "keep": [6], "x": {"arg": 6, "offsets": {"left": -3, "center": 0}}}
     eng = BgiEngine({"preview": {"stand": stand, "screen": [10, 5]}})
     eng.unpack(game, work)
     by = {e.source: e for e in eng.extract(work)}
-    assert by["こんにちは。"].meta["sprites"] == [{"name": "YZ0_020_0_0", "x": 0, "y": -1}]
+    assert by["こんにちは。"].meta["sprites"] == [{"name": "AA0_020_0_0", "x": 0, "y": -1}]
     assert by["こんにちは。"].meta["screen"] == [10, 5]
-    # MN 沒給位置 → 中央；尺寸從 DSC 包著的原始位圖讀
-    assert by["静かな夜。"].meta["sprites"][1] == {"name": "MN1_000_0_0", "x": 4, "y": 2}
+    # BB 沒給位置 → 中央；尺寸從 DSC 包著的原始位圖讀
+    assert by["静かな夜。"].meta["sprites"][1] == {"name": "BB1_000_0_0", "x": 4, "y": 2}
     # 沒設 screen → 退回純檔名
     plain = BgiEngine({"preview": {"stand": stand}}).extract(work)
-    assert next(e for e in plain if e.source == "こんにちは。").meta["sprites"] == ["YZ0_020_0_0"]
+    assert next(e for e in plain if e.source == "こんにちは。").meta["sprites"] == ["AA0_020_0_0"]
+
+
+# ---------------------------------------------------------------- 自動推 preview（合成系統腳本）
+def asm(funcs, includes=()):
+    """組 BCS：funcs {函式名: 指令}；指令元素為整數、("s", 字串)、("L", 標籤) 定義、("@", 標籤) 引用。"""
+    hdr = struct.pack("<I", len(includes)) + b"".join(i.encode() + b"\0" for i in includes)
+    hdr += struct.pack("<I", len(funcs))
+    words, labels, strs = [], {}, []
+    starts = {}
+    for name, body in funcs.items():
+        starts[name] = len(words) * 4
+        words += [0x7F, ("st",), 1]
+        for t in body:
+            if isinstance(t, tuple) and t[0] == "L":
+                labels[t[1]] = len(words) * 4
+            elif isinstance(t, tuple) and t[0] == "s":
+                words += [0x03, t]
+                strs.append(t[1])
+            else:
+                words.append(t)
+    words += [0xF9, 0xF4]
+    for name, off in starts.items():
+        hdr += name.encode() + b"\0" + struct.pack("<I", off)
+    code_len, pool, offs = len(words) * 4, b"", {}
+    for s in dict.fromkeys(strs):
+        offs[s] = code_len + len(pool)
+        pool += s.encode("cp932") + b"\0"
+    out = [code_len if t == ("st",) else offs[t[1]] if isinstance(t, tuple) and t[0] == "s"
+           else labels[t[1]] if isinstance(t, tuple) else t for t in words]
+    return bgi_bcs.MAGIC + struct.pack("<I", 4 + len(hdr)) + hdr + struct.pack(f"<{len(out)}I", *out) + pool
+
+
+def A(slot, load=True):  # 區域變數 / 參數位址（load 時讀值）
+    return [0x02, slot] + ([0x08, 2] if load else [])
+
+
+def prologue(n):  # 第一個槽拿最後一個參數
+    return [0x10, 0x00, 0x40, 0x20, 0x11] + [w for k in range(n) for w in (0x02, 0x80 + 4 * k, 0x0A, 2)]
+
+
+def if_eq(slot, lit, body, label):
+    return [("s", lit)] + A(slot) + [0x95, 0x01, ("@", label), 0x19, 0] + body + [("L", label)]
+
+
+# stand(角色, 姿勢, 遠近, 位置, 圖層:int)：參數槽 角色=0x90 姿勢=0x8c 遠近=0x88 位置=0x84 圖層=0x80
+STAND = (prologue(5)
+         + if_eq(0x90, "", [0x00, 0, 0x2C8, 0x00, 1, 0x2C8], "a")                       # 全空 → 全部退場
+         + if_eq(0x8C, "", [0x00, 0, 0x2C8, 0x01, ("@", "end"), 0x18], "b")              # 沒姿勢 → 退場
+         + if_eq(0x88, "", A(0x20, False) + [0x98, 0x01, ("@", "d"), 0x18], "c")         # 遠近空白 → 沿用
+         + if_eq(0x88, "遠", A(0x20, False) + [("s", "1"), 0x48], "c1")
+         + if_eq(0x88, "近", A(0x20, False) + [("s", "2"), 0x48], "c2") + [("L", "d")]
+         + if_eq(0x84, "", A(0x10, False) + A(0x0C) + [0xE1, 0x09, 2], "e")             # 位置空白 → 沿用
+         + if_eq(0x84, "left", A(0x10, False) + [0x00, 100, 0x00, 0xFFFFFFFF, 0x22, 0x09, 2], "f")
+         + if_eq(0x84, "right", A(0x10, False) + [0x00, 100, 0x09, 2], "g")
+         + A(0x90) + [("s", "")] + A(0x30, False) + [0x91]
+         + A(0x8C) + A(0x30, False) + A(0x30, False) + [0x91]
+         + [("s", "_")] + A(0x30, False) + A(0x30, False) + [0x91]
+         + A(0x20, False) + A(0x30, False) + A(0x30, False) + [0x91]
+         + A(0x10) + A(0x30, False) + A(0x80) + [0x2C0]
+         + [("L", "end"), 0x1F, 0x1B])
+SYSTEM = {"message": prologue(4) + A(0x8C) + [0x1A4, 0x1B], "bg": prologue(3) + A(0x88) + [0x240, 0x1B],
+          "stand": STAND, "ClearAll": prologue(1) + [0x00, 0, 0x2C8, 0x00, 1, 0x2C8, 0x1B]}
+
+
+def call(name, *args):
+    return [w for a in args for w in ([("s", a)] if isinstance(a, str) else [0x00, a])] + [("s", name), 0x1C]
+
+
+def test_stand_rule_from_bytecode():
+    from galtl.engines.bgi import bgi_auto
+    info = bgi_bcs.parse(asm(SYSTEM))
+    assert set(bgi_auto.functions(info)) == set(SYSTEM)
+    assert bgi_auto.stand_rule(info, "stand", {0: 0, 1: 1, 2: 2, 3: 3}) == {
+        "cmd": "stand", "args": 4, "key": 0, "name": "{0}{1}_{2}", "exit_if_empty": 1, "clear_if_empty": 0,
+        "map": {"2": {"遠": "1", "近": "2"}}, "default": {"2": "0", "3": "0"}, "keep": [2, 3],
+        "x": {"arg": 3, "offsets": {"left": -100, "right": 100}}}
+    assert bgi_auto.stand_rule(info, "message", {}) is None
+
+
+def test_auto_preview(tmp_path):
+    def raw(w, h):
+        return struct.pack("<HHI", w, h, 24) + bytes(8)
+    scene = [w for t in (call("bg", "bg01", "fade", 0), call("stand", "AA", "1", "近", "left", 10),
+                         call("message", "v001", "", "こんにちは。", 1),
+                         call("stand", "AA", "2", "", "", 10), call("message", "", "", "静かな夜。", 1),
+                         call("bg", "bg02", "", 0), call("ClearAll", 0), call("message", "", "", "朝。", 1),
+                         call("bg", "bg03", "fade", 0)) for w in t]
+    game, work = tmp_path / "game", tmp_path / "work"
+    game.mkdir(), work.mkdir()
+    (game / "data01.arc").write_bytes(bgi_arc.write([
+        ("sys", dsc_compress(asm(SYSTEM))), ("s1", asm({"main": scene}, includes=["sys"]))]))
+    (game / "data02.arc").write_bytes(bgi_arc.write(
+        [(f"bg0{i}", raw(64, 48)) for i in (1, 2, 3)] + [("fade", raw(64, 48)), ("AA1_2", raw(20, 40)),
+                                                         ("AA2_2", raw(20, 40))]
+        + [("v001", struct.pack("<I", 0x40) + b"bw  " + bytes(0x38) + b"OggS")]))
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    pv = eng._info(work)["preview"]
+    assert pv["voice"] == [["message", 3]] and pv["bg"] == [["bg", 2]] and pv["screen"] == [64, 48]
+    assert pv["sprite_clear"] == ["ClearAll"] and pv["stand"]["name"] == "{0}{1}_{2}"
+    by = {e.source: e.meta for e in eng.extract(work)}
+    hello, night, morning = by["こんにちは。"], by["静かな夜。"], by["朝。"]
+    assert hello["voice"] == "v001" and hello["bg"] == "bg01" and hello["screen"] == [64, 48]
+    assert hello["sprites"] == [{"name": "AA1_2", "x": 22 - 100, "y": 8}]
+    assert night["sprites"] == [{"name": "AA2_2", "x": 22 - 100, "y": 8}] and "voice" not in night  # 遠近、位置沿用
+    assert morning["bg"] == "bg02" and "sprites" not in morning
+    assert BgiEngine({"preview": {"voice": []}}).extract(work)[0].meta.get("voice") is None  # options 逐鍵覆蓋
+
+
+def _overlay(game, out, dst):
+    """模擬 GUI「輸出完整遊戲資料夾」：複製原遊戲，再用 out_dir 的成品覆蓋。"""
+    import shutil
+    shutil.copytree(game, dst)
+    shutil.copytree(out, dst, dirs_exist_ok=True)
+    return dst
+
+
+def test_reextract_translated_game(tmp_path):
+    game, work, out = _game(tmp_path, dsc=True)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    for e in entries:
+        e.target = "这是译文" if e.meta["role"] == "dialogue" else "名"  # 含借字
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    assert json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")) == \
+        json.loads((work / "charmap.json").read_text(encoding="utf-8"))
+    work2 = tmp_path / "work2"
+    work2.mkdir()
+    eng2 = BgiEngine()
+    eng2.unpack(_overlay(game, out, tmp_path / "game2"), work2)
+    again = eng2.extract(work2)
+    assert [e.id for e in again] == [e.id for e in entries]
+    assert [e.meta["role"] for e in again] == [e.meta["role"] for e in entries]
+    cmap = str.maketrans(json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
+    assert [e.source for e in again] == [e.target.translate(cmap) for e in entries]
+
+
+def test_merge_legacy_ids():
+    from galtl.project import merge
+    old = [Entry("s1#1a", "こんにちは。", target="你好", status="reviewed")]
+    new = [Entry("s1#0", "こんにちは。", meta={"offset": 0x1A, "legacy_id": "s1#1a"})]
+    got = merge(old, new)
+    assert got[0].id == "s1#0" and got[0].target == "你好" and got[0].status == "reviewed"

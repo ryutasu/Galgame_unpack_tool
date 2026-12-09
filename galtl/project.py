@@ -174,11 +174,12 @@ def merge(old: list[Entry], new: list[Entry]) -> list[Entry]:
     """重新抽取後合併：以 new 的順序與原文為準，依 id 帶回舊譯文。
 
     原文沒變 → 保留譯文、狀態、備註；原文變了 → 保留譯文但標 stale；舊條目消失 → 丟棄。
+    新條目的 meta.legacy_id 若對得到舊 id 也算同一條（引擎換 id 格式後的一次性轉換）。
     """
     prev = {e.id: e for e in old}
     out = []
     for e in new:
-        p = prev.get(e.id)
+        p = prev.get(e.id) or prev.get(e.meta.get("legacy_id"))  # 引擎改過 id 格式時，舊 id 放在 meta.legacy_id
         if p and p.target:
             status = p.status if p.source == e.source else "stale"
             e = Entry(**{**asdict(e), "target": p.target, "note": p.note, "status": status})

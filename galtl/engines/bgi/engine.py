@@ -6,7 +6,12 @@ work_dir 佈局：
     res/               resource() 轉好的預覽檔（PNG / OGG）快取
     bgi.json           遊戲目錄、腳本來源 .arc、全部 .arc 條目索引
     missing.json       上次 inject 時無法編碼而保留原文的條目 {id: 缺字}
-    charmap.json/.tsv  上次 inject 自動產生的借字表（沒缺字就不存在）
+    charmap.json/.tsv  上次 inject 自動產生的借字表（沒缺字就不存在）；repack 把實際套用的表
+                       輸出成 out_dir/charmap.tsv（字型重製）與 out_dir/galtl_charmap.json（匯入漢化版時還原）
+
+條目 id = 「腳本名#序號」：序號是池內字串（含非台詞）第一次被引用的順序，回寫、借字、重建 .arc 後都不變，
+所以對已漢化的遊戲資料夾重新 unpack + extract 也得到同一組 id。舊版 id「腳本名#池偏移(hex)」放在
+meta.legacy_id，project.merge 會用它把舊專案的譯文對回來。
     repack.json        上次 repack 輸出了哪些 .arc / 散檔，verify 據此檢查成品
 
 options：
@@ -28,7 +33,9 @@ from pathlib import Path
 
 from ...engine import Engine, register
 from ...project import Entry
-from . import bgi_arc, bgi_bcs, bgi_inject, bgi_res
+from collections import Counter
+
+from . import bgi_arc, bgi_auto, bgi_bcs, bgi_inject, bgi_res
 
 _ARC_MAGICS = (bgi_arc.V1[0], bgi_arc.V2[0])
 
@@ -104,13 +111,14 @@ class BgiEngine(Engine):
         game_dir, work_dir = Path(game_dir), Path(work_dir)
         orig = work_dir / "orig"
         orig.mkdir(parents=True, exist_ok=True)
-        arcs = [a for a in sorted(game_dir.glob("*.arc")) if a.open("rb").read(12) in _ARC_MAGICS]
+        arcs = [a for a in sorted(game_dir.rglob("*.arc")) if a.open("rb").read(12) in _ARC_MAGICS]
         src, index = {}, {}
         for n, arc in enumerate(arcs):
             self.report(f"解包 {arc.name}", n / max(len(arcs), 1))
             with open(arc, "rb") as fh:
+                rel = arc.relative_to(game_dir).as_posix()  # 相對遊戲根目錄，repack 照同一路徑輸出
                 for name, off, size in bgi_arc.index(arc):
-                    index[name.lower()] = [arc.name, off, size]
+                    index[name.lower()] = [rel, off, size]
                     fh.seek(off)
                     if fh.read(16) not in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
                         continue
@@ -118,7 +126,7 @@ class BgiEngine(Engine):
                     body = _script_body(fh.read(size))
                     if body:
                         (orig / name).write_bytes(body)
-                        src[name] = arc.name
+                        src[name] = rel
         # 只有 .arc 裡沒有的腳本才取根目錄散檔（實測 Houkago 引擎不讀根目錄散檔）
         for f in game_dir.iterdir():
             if f.is_file() and f.suffix == "" and f.name not in src and f.open("rb").read(16) in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
@@ -126,23 +134,112 @@ class BgiEngine(Engine):
                 if body:
                     (orig / f.name).write_bytes(body)
                     src[f.name] = ""
-        (work_dir / "bgi.json").write_text(json.dumps(
-            {"game_dir": str(game_dir), "source": src, "index": index}, ensure_ascii=False), encoding="utf-8")
-        self.report("解包完成", 1.0)
         if not src:
             raise bgi_arc.ArcError("找不到 BurikoCompiledScript（.arc 內或遊戲根目錄散檔）")
+        info = {"game_dir": str(game_dir), "source": src, "index": index}
+        (work_dir / "bgi.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        self.report("分析系統腳本", None)
+        info["preview"] = self._auto_preview(work_dir)
+        (work_dir / "bgi.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        self.report("解包完成", 1.0)
+
+    def _auto_preview(self, work_dir):
+        """從遊戲自己的系統腳本與資源索引推 preview 設定（存進 bgi.json，options.preview 逐鍵覆蓋）。
+
+        參數型別取自劇本呼叫處；語音＝台詞指令（message）裡能對到語音檔的字串參數；
+        背景＝圖片尺寸一致的字串參數中面積最大的那組，該尺寸即解析度；立繪規則讀函式字節碼（bgi_auto.stand_rule）；
+        清立繪＝沒有字串參數、卻多次呼叫立繪「全部退場」那個系統呼叫的函式。推不出的鍵就不放。"""
+        infos = {}
+        for f in self._scripts(work_dir):
+            try:
+                infos[f.name] = bgi_bcs.parse(f.read_bytes())
+            except bgi_bcs.BcsError:
+                pass
+        defs = {}
+        for n, info in infos.items():
+            for fn in bgi_auto.functions(info):
+                if fn != "main":
+                    defs.setdefault(fn, n)
+        sites = {}
+        for n, info in infos.items():
+            for fn, pushes in bgi_auto.call_sites(info):
+                if defs.get(fn, n) != n:
+                    sites.setdefault(fn, []).append(pushes)
+        sig = {}  # 函式 -> (字串參數序號, 各參數在呼叫處的值)
+        for fn, calls in sites.items():
+            nargs = len(bgi_auto.body(infos[defs[fn]], fn)[0])
+            tails = [p[len(p) - nargs:] for p in calls if len(p) >= nargs]
+            if not tails:
+                continue
+            types = Counter(tuple(t for t, _ in p) for p in tails).most_common(1)[0][0]
+            good = [p for p in tails if tuple(t for t, _ in p) == types]
+            sig[fn] = ([k for k, t in enumerate(types) if t == "s"], [[p[k][1] for p in good] for k in range(nargs)])
+
+        def back(fn, k):  # 參數 k 是呼叫前第幾個字串
+            return len(sig[fn][0]) - sig[fn][0].index(k)
+
+        def values(fn, k):
+            return sorted({v for v in sig[fn][1][k] if v})
+
+        pv, kinds = {}, {}
+        if "message" in sig:
+            rates = [(sum(self._is_audio(work_dir, v) for v in values("message", k)) / max(len(values("message", k)), 1), k)
+                     for k in sig["message"][0]]
+            rate, k = max(rates, default=(0, None))
+            if rate >= 0.5:
+                pv["voice"] = [["message", back("message", k)]]
+        for fn, (strs, _) in sig.items():
+            found = []
+            for k in strs:
+                vals = values(fn, k)
+                sizes = [s for s in (self._img_size(work_dir, v) for v in vals) if s]
+                if vals and len(sizes) >= max(3, len(vals) / 2):
+                    size, n = Counter(sizes).most_common(1)[0]
+                    if n >= 0.9 * len(sizes):
+                        found.append((len(vals), k, tuple(size)))
+            if found:  # 同一函式只取一個：轉場遮罩也是全螢幕圖，但種類遠比背景少
+                _, k, size = max(found)
+                kinds[(fn, k)] = size
+        if kinds:
+            screen = max(kinds.values(), key=lambda s: s[0] * s[1])
+            pv["screen"] = list(screen)
+            pv["bg"] = [[fn, back(fn, k)] for (fn, k), s in sorted(kinds.items()) if s == screen]
+        for fn, (strs, _) in sig.items():
+            rule = bgi_auto.stand_rule(infos[defs[fn]], fn, {k: i for i, k in enumerate(strs)})
+            if rule:
+                pv["stand"] = rule
+                rel = bgi_auto.stand_release(infos[defs[fn]], rule)
+                clear = [c for c, n in defs.items() if c != fn and c in sig and not sig[c][0]
+                         and bgi_auto.syscalls(infos[n], c).get(rel, 0) >= 2]
+                if rel and clear:
+                    pv["sprite_clear"] = sorted(clear)
+                break
+        return pv
+
+    def _is_audio(self, work_dir, name):
+        hit = self._info(work_dir).get("index", {}).get(name.lower())
+        if not hit:
+            return False
+        with open(Path(self._info(work_dir)["game_dir"]) / hit[0], "rb") as fh:
+            fh.seek(hit[1])
+            head = fh.read(8)
+        return head[4:8] == b"bw  " or head.startswith((b"OggS", b"RIFF"))
 
     def _scripts(self, work_dir):
         return sorted((Path(work_dir) / "orig").iterdir())
 
     def _info(self, work_dir):
-        return json.loads((Path(work_dir) / "bgi.json").read_text(encoding="utf-8"))
+        f = Path(work_dir) / "bgi.json"
+        key = (str(f), f.stat().st_mtime_ns)
+        if self.__dict__.get("_info_key") != key:  # 索引可能很大，同一份只讀一次
+            self._info_key, self._info_val = key, json.loads(f.read_text(encoding="utf-8"))
+        return self._info_val
 
     def extract(self, work_dir):
         out = []
         scripts = self._scripts(work_dir)
         cmd_role: dict[str, list] = {}  # 指令名 -> [(角色, 參數位置)]
-        preview = self.options.get("preview", {})
+        preview = {**self._info(work_dir).get("preview", {}), **self.options.get("preview", {})}
         stand = preview.get("stand")
         for r, cmds in preview.items():
             if r in ("stand", "screen"):
@@ -194,16 +291,19 @@ class BgiEngine(Engine):
                 if w == "message":
                     state["voice"] = None
 
-            seen = set()
-            for _, soff, _ in refs:  # 依第一次被引用的順序 = 遊戲內順序
-                if kinds[soff] != "text" or soff in seen:
+            seq = {}
+            for _, soff, _ in refs:  # 依第一次被引用的順序 = 遊戲內順序；序號含非台詞串，回寫後不變
+                if soff in seq:
                     continue
-                seen.add(soff)
+                seq[soff] = len(seq)
+                if kinds[soff] != "text":
+                    continue
                 r = role.get(soff, "other")
                 out.append(Entry(
-                    f"{f.name}#{soff:x}", text[soff],
+                    f"{f.name}#{seq[soff]}", text[soff],
                     speaker=speaker.get(soff, "") if r == "dialogue" else "",
-                    scene=f.name, meta={"offset": soff, "role": r, **scene.get(soff, {})},
+                    scene=f.name, meta={"offset": soff, "legacy_id": f"{f.name}#{soff:x}", "role": r,
+                                        **scene.get(soff, {})},
                     note="" if r != "other" else "非台詞（選項/UI/參數），確認用途再譯"))
         self.report("抽取完成", 1.0)
         return out
@@ -274,7 +374,8 @@ class BgiEngine(Engine):
         self.report("回寫完成", 1.0)
 
     def repack(self, work_dir, out_dir):
-        """預設重建含被改腳本的 .arc（檔名同原封包，複製進遊戲目錄覆蓋即可）；repack="loose" 只輸出散檔。
+        """預設重建含被改腳本的每個 .arc，照相對遊戲根目錄的路徑放進 out_dir（把 out_dir 疊到遊戲目錄上即覆蓋）；
+        repack="loose" 只輸出散檔（實測 Houkago 引擎不讀根目錄散檔，該作無效）。
         被改腳本維持原本的儲存形式（原本 DSC 壓縮就重新壓縮）。輸出清單記在 work_dir/repack.json 供 verify。"""
         work_dir, out_dir = Path(work_dir), Path(out_dir)
         self.report("比對改動", None)
@@ -292,6 +393,7 @@ class BgiEngine(Engine):
             self.report(f"重建 {arc}", k / len(arcs))
             data = (game_dir / arc).read_bytes()
             entries = [(n, _store_like(b, changed[n]) if n in names else b) for n, b in bgi_arc.read(data)]
+            (out_dir / arc).parent.mkdir(parents=True, exist_ok=True)
             (out_dir / arc).write_bytes(bgi_arc.write(entries, v1=data.startswith(bgi_arc.V1[0])))
             record["arcs"][arc] = sorted(names)
         for n, body in changed.items():  # 散檔模式，或本來就是散檔的腳本
@@ -299,8 +401,12 @@ class BgiEngine(Engine):
                 old = game_dir / n
                 (out_dir / n).write_bytes(_store_like(old.read_bytes(), body) if old.is_file() else body)
                 record["loose"].append(n)
-        if (work_dir / "charmap.tsv").exists():  # 自動借字表：給字型重製用
-            (out_dir / "charmap.tsv").write_bytes((work_dir / "charmap.tsv").read_bytes())
+        cmap = self.options.get("charmap", "auto")
+        if cmap == "auto" and (work_dir / "charmap.json").exists():
+            cmap = json.loads((work_dir / "charmap.json").read_text(encoding="utf-8"))
+        if isinstance(cmap, dict) and cmap:  # 實際套用的借字表：字型重製用 TSV，及供匯入漢化版時還原的 JSON
+            (out_dir / "charmap.tsv").write_text(bgi_inject.charmap_table(cmap), encoding="utf-8")
+            (out_dir / "galtl_charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
         (work_dir / "repack.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         self.report("封包完成", 1.0)
 
