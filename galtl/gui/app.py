@@ -14,6 +14,7 @@ import json
 import shutil
 import time
 import multiprocessing
+import os
 import pickle
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -39,8 +40,21 @@ from . import theme
 from .preview import PreviewPanel
 
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
-TEXT_PT = 12          # 表格與編輯框預設字級（pt；Qt 會再乘上系統 DPI 縮放，1080p/4K 都清楚）
 UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
+# 預設版面，依螢幕可用寬度（邏輯像素，已扣掉 Windows 系統縮放）自動選：
+# (名稱, 可用寬下限, 視窗寬高, 場景欄寬, 中間:預覽, 編輯區高, 字級 pt, 介面縮放)。尺寸都是套用該介面縮放後的邏輯像素。
+LAYOUTS = (
+    ("1366×768（或 1920×1080 縮放 150%）", 0, (1340, 720), 170, (62, 38), 270, 11, 1.0),
+    ("1600×900（或 1920×1080 縮放 125%）", 1500, (1560, 860), 190, (60, 40), 300, 12, 1.0),
+    ("1920×1080（或 4K 縮放 200%）", 1800, (1860, 1000), 210, (58, 42), 330, 12, 1.0),
+    ("2560×1440（或 4K 縮放 150%）", 2400, (2480, 1360), 250, (56, 44), 420, 14, 1.0),
+    ("3840×2160 縮放 100%", 3400, (2480, 1360), 250, (56, 44), 420, 14, 1.5),
+)
+LAYOUT_KEYS = ("layout/geometry", "layout/split", "layout/mid", "layout/header", "layout/preset", "text_pt")
+
+
+def pick_layout(width: int) -> tuple:
+    return [p for p in LAYOUTS if width >= p[1]][-1]
 AUTOSAVE_MS = 3000
 PREFETCH = 5  # 預覽圖預載往後幾句
 PIXMAP_CACHE = 120  # 記憶體裡最多留幾張解碼好的預覽圖（800×600 約 2 MB 一張）
@@ -124,6 +138,9 @@ def preset_matches(label: str, data: dict, game: Path) -> bool:
 # ---- 成品與輸出（原遊戲資料夾一律不動） ----
 
 
+FONT_DIR = "漢化字型"
+
+
 def _files(root: Path, skip=()) -> list[Path]:
     return sorted(p.relative_to(root) for p in root.rglob("*")
                   if p.is_file() and p.relative_to(root).parts[0] not in skip)
@@ -151,6 +168,8 @@ class Cancelled(Exception):
 def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=()) -> int:
     """把遊戲資料夾完整複製到 dest，再以成品覆蓋同名檔，得到可直接執行的漢化版。
 
+    專案有 font/ 時一併複製到 dest/漢化字型/。
+
     dest 裡既有的檔案只會被同名檔覆蓋，其他一律不動。回傳複製的位元組數。
     step 由 Task 提供；使用者按取消時它會丟 Cancelled。
     """
@@ -163,6 +182,9 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extr
         raise ValueError("輸出位置不能在專案資料夾裡，請另選一個資料夾。")
     jobs = {r.as_posix(): game / r for r in _files(game) if not excluded(r.as_posix(), exclude)}
     jobs.update({r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
+    font = out.parent / "font"  # 借字字型、授權與安裝說明：玩家要先安裝，交付時跟著遊戲走
+    if font.is_dir():
+        jobs.update({f"{FONT_DIR}/{r.as_posix()}": font / r for r in _files(font)})
     total = sum(src.stat().st_size for src in jobs.values()) or 1
     done = 0
     for rel, src in sorted(jobs.items()):
@@ -579,7 +601,6 @@ class MainWindow(QMainWindow):
         self.loader.loaded.connect(self.on_image_loaded)
         self.player = None
         self.setWindowTitle("Galgame 漢化工作站[*]")
-        self.resize(1440, 860)
 
         # 中間：搜尋列 + 表格
         self.search = QLineEdit(placeholderText="搜尋原文、譯文或說話人")
@@ -607,7 +628,6 @@ class MainWindow(QMainWindow):
                           (COL_SOURCE, QHeaderView.Stretch), (COL_TARGET, QHeaderView.Stretch),
                           (COL_STATUS, QHeaderView.Interactive)):
             hh.setSectionResizeMode(col, mode)
-        hh.resizeSection(COL_STATUS, 90)
         hh.resizeSection(COL_VOICE, 34)
         self.editor = EditorPanel()
         self.editing: Entry | None = None
@@ -622,7 +642,6 @@ class MainWindow(QMainWindow):
         self.mid_split = QSplitter(Qt.Vertical)
         self.mid_split.addWidget(self.table)
         self.mid_split.addWidget(self.editor)
-        self.mid_split.setSizes([520, 260])
         self.mid_split.setStretchFactor(0, 1)
         ml.addWidget(self.mid_split)
 
@@ -630,10 +649,9 @@ class MainWindow(QMainWindow):
         self.scenes.setItemDelegate(SceneDelegate(self.scenes))
         self.scenes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.preview = PreviewPanel()
-        split = QSplitter()
+        self.split = split = QSplitter()
         for w in (self.scenes, mid, self.preview):
             split.addWidget(w)
-        split.setSizes([210, 640, 640])  # 預覽預設和中間一樣寬
         split.setStretchFactor(1, 1)
         split.setStretchFactor(2, 1)
 
@@ -669,8 +687,13 @@ class MainWindow(QMainWindow):
         self.name_asked = False
         self.position: dict[int, int] = {}
         self.settings = QSettings("galtl", "gui")
-        self.text_pt = int(self.settings.value("text_pt", TEXT_PT))
-        self.apply_text_size()
+        self.ui_scale = float(os.environ.get("QT_SCALE_FACTOR", 1))  # 這次啟動實際生效的介面縮放
+        self.fitting = False
+        self.user_cols = self.settings.contains("layout/header")
+        hh.sectionResized.connect(self.on_section_resized)
+        self.apply_layout(self.layout_preset(), set_ui=not self.settings.contains("ui_scale"))
+        self.restore_user_layout()
+        self.layout_group.actions()[LAYOUTS.index(self.layout)].setChecked(True)
         self.statusBar().showMessage("尚未開啟專案")
 
     def build_actions(self):
@@ -745,6 +768,15 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, k=k: self.set_ui_scale(k))
             group.addAction(a)
             scale_menu.addAction(a)
+        layout_menu = view.addMenu("預設版面")
+        self.layout_group = QActionGroup(self)
+        for p in LAYOUTS:
+            a = QAction(p[0], self, checkable=True)
+            a.triggered.connect(lambda _=False, p=p: self.choose_layout(p))
+            self.layout_group.addAction(a)
+            layout_menu.addAction(a)
+        layout_menu.addSeparator()
+        layout_menu.addAction("還原預設版面", self.reset_layout)
         view.addSeparator()
         view.addAction(self.preview.pop_act)
         view.addAction(self.preview.fit_act)
@@ -1099,12 +1131,20 @@ class MainWindow(QMainWindow):
         css = f"font-size: {pt}pt;"  # 用 QSS：全域樣式表在時 setFont 會被蓋掉
         for w in (self.table, self.editor.source, self.editor.target):
             w.setStyleSheet(css)
+        f = QFont(self.table.font())
+        f.setPointSize(pt)
+        for w in (self.editor.source, self.editor.target):  # 原文、譯文框至少看得到兩行
+            w.setMinimumHeight(2 * QFontMetrics(f).lineSpacing() + 2 * w.document().documentMargin() + 14)
         self.fit_speaker_column()
         self.refit()
 
     def zoom_text(self, step: int):
-        self.text_pt = TEXT_PT if step == 0 else max(8, min(36, self.text_pt + step))
-        self.settings.setValue("text_pt", self.text_pt)
+        if step == 0:
+            self.settings.remove("text_pt")
+            self.text_pt = self.layout_pt
+        else:
+            self.text_pt = max(8, min(36, self.text_pt + step))
+            self.settings.setValue("text_pt", self.text_pt)
         self.apply_text_size()
         self.statusBar().showMessage(f"文字大小 {self.text_pt} pt（Ctrl+滾輪或 Ctrl +/- 調整，Ctrl+0 還原）", 3000)
 
@@ -1115,12 +1155,84 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, ev)
 
     def fit_speaker_column(self):
-        """說話人欄依最長名字決定寬度，上限 8 個字寬。"""
+        """說話人欄取窄：涵蓋九成五台詞的名字長度，2–6 個字寬，空間留給原文與譯文。使用者拖過就不動。"""
+        if self.user_cols:
+            return
         f = QFont(self.table.font())
         f.setPointSize(self.text_pt)  # 表格字級由 QSS 設定，font() 拿不到，自己算
         em = QFontMetrics(f).horizontalAdvance("漢")
-        widest = max((len(e.speaker) for e in (self.project.entries if self.project else [])), default=2)
-        self.table.horizontalHeader().resizeSection(COL_SPEAKER, min(max(widest, 2), 8) * em + 24)
+        lens = sorted(len(e.speaker) for e in (self.project.entries if self.project else []) if e.speaker)
+        widest = lens[int(len(lens) * 0.95)] if lens else 2  # 少數長名字換行即可，不撐寬整欄
+        self.fitting = True
+        self.table.horizontalHeader().resizeSection(COL_SPEAKER, min(max(widest, 2), 6) * em + 24)
+        self.table.horizontalHeader().resizeSection(COL_STATUS, 5 * em)
+        self.fitting = False
+
+    # ---- 預設版面：使用者拖過的分隔、欄寬、字級存在 QSettings，優先於預設 ----
+    def layout_preset(self) -> tuple:
+        name = self.settings.value("layout/preset")
+        chosen = [p for p in LAYOUTS if p[0] == name]
+        return chosen[0] if chosen else pick_layout(self.screen().availableGeometry().width())
+
+    def apply_layout(self, p: tuple, set_ui: bool = False):
+        """套用預設；set_ui 時連介面縮放一起換（重開生效），這次先把尺寸按比例放大頂著用。"""
+        self.layout = p
+        _, _, (w, h), scene, (mid, pre), editor, pt, ui = p
+        k = 1.0
+        if set_ui:
+            if ui != self.ui_scale:
+                k = ui / self.ui_scale
+                self.statusBar().showMessage(f"介面縮放已設為 {ui:.0%}，重新啟動後生效", 8000)
+            self.settings.setValue("ui_scale", ui)
+        avail = self.screen().availableGeometry()
+        w, h = min(int(w * k), avail.width()), min(int(h * k), avail.height())
+        self.resize(w, h)
+        self.move(avail.center() - self.rect().center())
+        rest = w - int(scene * k)
+        self.split.setSizes([int(scene * k), rest * mid // 100, rest * pre // 100])
+        editor = int(editor * k)
+        self.mid_split.setSizes([max(h - int(170 * k) - editor, 100), editor])  # 170：選單、工具列、搜尋列、狀態列
+        self.layout_pt = round(pt * k)
+        self.text_pt = int(self.settings.value("text_pt", self.layout_pt))
+        self.apply_text_size()
+
+    def restore_user_layout(self):
+        s = self.settings
+        if s.contains("layout/geometry"):
+            self.restoreGeometry(s.value("layout/geometry"))
+        for key, w in (("layout/split", self.split), ("layout/mid", self.mid_split),
+                       ("layout/header", self.table.horizontalHeader())):
+            if s.contains(key):
+                w.restoreState(s.value(key))
+
+    def save_user_layout(self):
+        if float(self.settings.value("ui_scale", 1.0)) != self.ui_scale:
+            return  # 介面縮放下次才生效，這次的像素尺寸到時不準
+        s = self.settings
+        s.setValue("layout/geometry", self.saveGeometry())
+        s.setValue("layout/split", self.split.saveState())
+        s.setValue("layout/mid", self.mid_split.saveState())
+        if self.user_cols:
+            s.setValue("layout/header", self.table.horizontalHeader().saveState())
+
+    def on_section_resized(self, col, _old, _new):
+        if col in (COL_SPEAKER, COL_STATUS) and not self.fitting and self.isVisible():
+            self.user_cols = True
+
+    def choose_layout(self, p: tuple):
+        for key in LAYOUT_KEYS:
+            self.settings.remove(key)
+        self.settings.setValue("layout/preset", p[0])
+        self.user_cols = False
+        self.apply_layout(p, set_ui=True)
+
+    def reset_layout(self):
+        for key in LAYOUT_KEYS:
+            self.settings.remove(key)
+        self.user_cols = False
+        self.apply_layout(self.layout_preset())
+        self.layout_group.actions()[LAYOUTS.index(self.layout)].setChecked(True)
+        self.statusBar().showMessage("已還原預設版面：" + self.layout[0], 5000)
 
     def refit(self):
         self.fitted.clear()
@@ -1422,4 +1534,5 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.loader.shutdown()
+        self.save_user_layout()
         super().closeEvent(ev)

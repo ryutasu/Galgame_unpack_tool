@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -23,6 +25,9 @@ STATUS_COLOR = {"untranslated": "#7a7c9c", "translated": "#8fd8b5", "reviewed": 
 
 FONT_FAMILIES = ["Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei UI", "Microsoft JhengHei",
                  "PingFang TC", "Noto Sans CJK JP", "sans-serif"]
+if sys.platform == "win32":
+    # Noto CJK 沒有 hinting，Windows 小字會糊；正黑體 UI 有完整 hinting 和真的粗體字面，小字清楚
+    FONT_FAMILIES = ["Microsoft JhengHei UI", "Microsoft JhengHei", *FONT_FAMILIES]
 
 QSS = f"""
 * {{ color: {TEXT}; }}
@@ -33,7 +38,7 @@ QToolButton {{ background: transparent; border: 1px solid transparent; border-ra
 QToolButton:hover {{ background: {RAISED}; }}
 QToolButton:pressed, QToolButton:checked {{ background: {LINE}; }}
 QToolButton:disabled {{ color: {MUTED}; }}
-QToolButton#primary {{ background: {SAKURA}; color: {INK}; font-weight: 600; padding: 5px 16px; }}
+QToolButton#primary {{ background: {SAKURA}; color: {INK}; padding: 5px 16px; }}
 QToolButton#primary:hover {{ background: #f8bdd1; }}
 QToolButton#primary:disabled {{ background: {RAISED}; color: {MUTED}; }}
 QMenuBar {{ background: {PANEL}; }}
@@ -63,7 +68,7 @@ QTableView {{ gridline-color: {LINE}; selection-background-color: {RAISED}; sele
 QTableView::item {{ padding: 4px 8px; }}
 QTableView::item:selected {{ background: {RAISED}; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; border-bottom: 1px solid {LINE};
-                        padding: 6px 8px; font-weight: 600; }}
+                        padding: 6px 8px; }}
 QTableCornerButton::section {{ background: {PANEL}; border: none; }}
 QLineEdit, QSpinBox, QComboBox, QFontComboBox, QPlainTextEdit {{
     background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px;
@@ -75,17 +80,17 @@ QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
 QPushButton {{ background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px; padding: 7px 16px; }}
 QPushButton:hover {{ border-color: {SAKURA}; }}
 QPushButton:focus {{ border-color: {SAKURA}; }}
-QPushButton#primary {{ background: {SAKURA}; color: {INK}; border: none; font-weight: 600; }}
+QPushButton#primary {{ background: {SAKURA}; color: {INK}; border: none; }}
 QPushButton#primary:hover {{ background: #f8bdd1; }}
 QScrollBar:vertical, QScrollBar:horizontal {{ background: transparent; border: none; width: 10px; height: 10px; }}
 QScrollBar::handle {{ background: {LINE}; border-radius: 5px; min-height: 30px; min-width: 30px; }}
 QScrollBar::handle:hover {{ background: {MUTED}; }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{ background: none; border: none; }}
 QLabel#h1 {{ font-size: 26px; font-weight: 700; }}
-QLabel#h2 {{ font-size: 15px; font-weight: 600; }}
+QLabel#h2 {{ font-size: 16px; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#context {{ color: {MUTED}; padding: 2px 4px; }}
-QLabel#danger {{ color: {DANGER}; font-weight: 600; }}
+QLabel#danger {{ color: {DANGER}; }}
 QGroupBox {{ border: 1px solid {LINE}; border-radius: 8px; margin-top: 14px; padding: 10px 8px 8px 8px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {MUTED}; }}
 QProgressDialog QLabel {{ min-width: 280px; }}
