@@ -122,6 +122,7 @@ def test_edit_autosave_and_pack(win, qtbot, monkeypatch):
 
     shown = []
     monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)  # 建專案的工作結束後按鈕才重新啟用（排隊的訊號）
     win.pack_act.trigger()
     qtbot.waitUntil(lambda: bool(shown), timeout=5000)
     assert "校驗通過" in shown[0]
@@ -546,6 +547,7 @@ def test_export_requires_fresh_output(win, qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
     assert win.export_game(tmp_path / "rel") is None and "打包" in warned[0]  # 沒有成品
     monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)  # 建專案的工作結束後按鈕才重新啟用（排隊的訊號）
     win.pack_act.trigger()
     qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
     import os as _os
@@ -559,6 +561,7 @@ def test_export_requires_fresh_output(win, qtbot, tmp_path, monkeypatch):
 def test_export_exclude_string_and_reextract_stops_on_save_error(win, qtbot, tmp_path, monkeypatch):
     win.project.options["export_exclude"] = "save"  # 表單沒加 [""] 時存成字串
     monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)  # 建專案的工作結束後按鈕才重新啟用（排隊的訊號）
     win.pack_act.trigger()
     qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
     (Path(win.project.game_dir) / "save").mkdir()
