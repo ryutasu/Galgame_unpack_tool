@@ -1,69 +1,62 @@
-"""主視窗：左場景清單、中原文/譯文對照表、右畫面預覽，打包按鈕。
+"""主視窗：工具列、左場景清單、中原文/譯文對照表、右遊戲畫面預覽。
 
 GUI 只透過 galtl.engine 的 Engine 介面與引擎溝通，不含任何引擎專屬邏輯。
-專案資料夾除了 project.json / text/（galtl.project 格式）外，GUI 另用：
+專案資料夾除了 galtl.project 格式（project.json、text/、.backup/）外，GUI 另用：
     work/          引擎的 work_dir（unpack 產物，inject 寫回處）
-    out/           引擎的 out_dir（repack 成品）
+    out/           引擎的 out_dir（repack 成品，每次打包清空重建）
     preview.json   畫面預覽設定
 """
 from __future__ import annotations
 
-import importlib
 import json
-import pkgutil
 import shutil
+import time
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen
+from PySide6.QtCore import (
+    QAbstractTableModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, Signal,
+)
+from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontComboBox, QFormLayout, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-    QMessageBox, QProgressDialog, QPushButton, QSpinBox, QSplitter, QTableView, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
+    QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem,
+    QToolBar, QVBoxLayout, QWidget, QSizePolicy,
 )
 
-import galtl.engines
 from galtl import engine
 from galtl.project import Entry, Project, merge
 
+from . import theme
+from .preview import PreviewPanel
+
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
-STATUS_COLOR = {"untranslated": "#888888", "translated": "#2e7d32", "reviewed": "#1565c0", "stale": "#c62828"}
 NL = "↵"  # 表格單行編輯，換行以 ↵ 顯示/輸入
+AUTOSAVE_MS = 3000
 
 
-def load_builtin_engines() -> None:
-    # shortcut: 自行匯入 galtl.engines 下所有子套件以註冊；核心提供官方自動載入入口後改呼叫它
-    for m in pkgutil.iter_modules(galtl.engines.__path__, "galtl.engines."):
-        if m.ispkg:
-            try:
-                importlib.import_module(m.name)
-            except Exception as err:  # 一個引擎壞掉不該讓整個工具開不起來
-                print(f"載入引擎 {m.name} 失敗：{err}")
+# ---- 與引擎往返（不碰 Qt，方便測試）；step(階段, 比例或 None) 同 Engine 的 progress ----
 
-
-# ---- 與引擎往返（不碰 Qt，方便測試） ----
-
-def _quiet(_msg: str) -> None:
+def _quiet(_stage: str, _fraction=None) -> None:
     pass
 
 
 def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], step=_quiet) -> Project:
-    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。step(訊息) 回報目前階段。"""
+    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。"""
     game_dir, root = Path(game_dir), Path(root)
     old = Project.load(root) if (root / "project.json").exists() else None
     options = old.options if old and old.engine == cls.name else {}
     work = root / "work"
     shutil.rmtree(work, ignore_errors=True)  # work/ 是本工具自己的中間產物，重來比殘留安全
     work.mkdir(parents=True)
-    eng = cls(options)
-    step("解包中…")
+    eng = cls(options, progress=step)
+    step("解包中…", None)
     eng.unpack(game_dir, work)
-    step("抽取文本中…")
+    step("抽取文本中…", None)
     entries = eng.extract(work)
     if old:
         entries = merge(old.entries, entries)
-    step("儲存專案中…")
+    step("儲存專案中…", None)
     p = Project(root, cls.name, str(game_dir), options, entries)
     p.save()
     return p
@@ -71,50 +64,32 @@ def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], step=_q
 
 def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
     """inject + repack + verify，回傳 (成品資料夾, 校驗問題)。"""
-    eng = engine.get(p.engine)(p.options)
+    eng = engine.get(p.engine)(p.options, progress=step)
     work, out = p.root / "work", p.root / "out"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
-    step("寫回譯文中…")
+    step("寫回譯文中…", None)
     eng.inject(work, p.entries)
-    step("重新打包中…")
+    step("重新打包中…", None)
     eng.repack(work, out)
-    step("往返校驗中…")
+    step("往返校驗中…", None)
     return out, eng.verify(work)
-
-
-NO_START = set("、。，．,.！？!?‼⁇：；:;）)］]｝}」』】〕〉》”’ー～〜…‥・"
-               "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")  # 不可在行首
-NO_END = set("（(［[｛{「『【〔〈《“‘")  # 不可在行尾
-
-
-def wrap(text: str, fm: QFontMetrics, width: int) -> list[str]:
-    """逐字折行（CJK 沒有空白可斷），避頭尾用「追い出し」：把字往下一行推，寧可多一行也不超寬。"""
-    lines = []
-    for para in text.split("\n"):
-        cur = ""
-        for ch in para:
-            if cur and fm.horizontalAdvance(cur + ch) > width:
-                carry = ch
-                while len(cur) > 1 and (carry[0] in NO_START or cur[-1] in NO_END):
-                    cur, carry = cur[:-1], cur[-1] + carry
-                lines.append(cur)
-                ch, cur = carry, ""
-            cur += ch
-        lines.append(cur)
-    return lines
 
 
 # ---- 表格 ----
 
+COL_VOICE, COL_SPEAKER, COL_SOURCE, COL_TARGET, COL_STATUS = range(5)
+
+
 class EntryModel(QAbstractTableModel):
-    HEADERS = ["說話人", "原文", "譯文", "狀態"]
+    HEADERS = ["", "說話人", "原文", "譯文", "狀態"]
     edited = Signal()
 
     def __init__(self):
         super().__init__()
         self.all: list[Entry] = []
         self.rows: list[Entry] = []
+        self.play_icon = theme.icon("play", theme.SAKURA)
 
     def set_entries(self, entries):
         self.all = entries
@@ -132,7 +107,7 @@ class EntryModel(QAbstractTableModel):
         return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else 4
+        return 0 if parent.isValid() else len(self.HEADERS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role == Qt.DisplayRole:
@@ -142,19 +117,23 @@ class EntryModel(QAbstractTableModel):
         e = self.rows[index.row()]
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole):
-            return [e.speaker, e.source.replace("\n", NL), e.target.replace("\n", NL),
+            return ["", e.speaker, e.source.replace("\n", NL), e.target.replace("\n", NL),
                     STATUS_TEXT[e.status]][col]
+        if role == Qt.DecorationRole and col == COL_VOICE and e.meta.get("voice"):
+            return self.play_icon
         if role == Qt.ToolTipRole:
-            return f"{e.id}\n{e.note}".strip()
-        if role == Qt.ForegroundRole and col == 3:
-            return QColor(STATUS_COLOR[e.status])
+            return "播放語音" if col == COL_VOICE and e.meta.get("voice") else f"{e.id}\n{e.note}".strip()
+        if role == Qt.ForegroundRole and col == COL_STATUS:
+            return QColor(theme.STATUS_COLOR[e.status])
+        if role == Qt.ForegroundRole and col == COL_SPEAKER:
+            return QColor(theme.SAKURA)
 
     def flags(self, index):
         f = super().flags(index)
-        return f | Qt.ItemIsEditable if index.column() == 2 else f
+        return f | Qt.ItemIsEditable if index.column() == COL_TARGET else f
 
     def setData(self, index, value, role=Qt.EditRole):
-        if role != Qt.EditRole or index.column() != 2:
+        if role != Qt.EditRole or index.column() != COL_TARGET:
             return False
         e = self.rows[index.row()]
         target = value.replace(NL, "\n")
@@ -162,7 +141,7 @@ class EntryModel(QAbstractTableModel):
             return False
         e.target = target
         e.status = "translated" if target else "untranslated"
-        self.dataChanged.emit(self.index(index.row(), 0), self.index(index.row(), 3))
+        self.dataChanged.emit(self.index(index.row(), 0), self.index(index.row(), COL_STATUS))
         self.edited.emit()
         return True
 
@@ -170,110 +149,83 @@ class EntryModel(QAbstractTableModel):
         for r in rows:
             self.rows[r].status = status
         if rows:
-            self.dataChanged.emit(self.index(min(rows), 3), self.index(max(rows), 3))
+            self.dataChanged.emit(self.index(min(rows), COL_STATUS), self.index(max(rows), COL_STATUS))
             self.edited.emit()
 
 
-# ---- 畫面預覽（L1：只畫對話框文字） ----
+# ---- 場景清單：名稱、已譯/總數、細進度條 ----
 
-class PreviewCanvas(QWidget):
-    PAD = 12
+PROGRESS_ROLE = Qt.UserRole + 1
 
-    def __init__(self):
+
+class SceneDelegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), 46)
+
+    def paint(self, p: QPainter, option, index):
+        p.save()
+        r = option.rect.adjusted(4, 2, -4, -2)
+        if option.state & QStyle.State_Selected:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.RAISED))
+            p.drawRoundedRect(r, 6, 6)
+            p.fillRect(QRect(r.x(), r.y() + 8, 3, r.height() - 16), QColor(theme.SAKURA))
+        done, total = index.data(PROGRESS_ROLE) or (0, 0)
+        text_r = r.adjusted(12, 6, -10, -16)
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(text_r, Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(index.data(Qt.DisplayRole), Qt.ElideRight, text_r.width() - 60))
+        p.setPen(QColor(theme.MUTED))
+        p.drawText(text_r, Qt.AlignRight | Qt.AlignVCenter, f"{done}/{total}")
+        bar = QRect(r.x() + 12, r.bottom() - 10, r.width() - 22, 4)
+        p.fillRect(bar, QColor(theme.LINE))
+        if total:
+            p.fillRect(QRect(bar.x(), bar.y(), int(bar.width() * done / total), bar.height()),
+                       QColor(theme.STATUS_COLOR["translated"] if done == total else theme.SAKURA))
+        p.restore()
+
+
+# ---- 空狀態 ----
+
+class EmptyState(QWidget):
+    def __init__(self, open_game, open_project):
         super().__init__()
-        self.text, self.box_width, self.max_lines = "", 600, 3
-        self.setMinimumHeight(120)
-
-    def lines(self):
-        return wrap(self.text, QFontMetrics(self.font()), self.box_width)
-
-    def overflow(self) -> bool:
-        return len(self.lines()) > self.max_lines
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        fm = QFontMetrics(self.font())
-        lines = self.lines()
-        box_h = self.max_lines * fm.lineSpacing() + 2 * self.PAD
-        p.fillRect(0, 0, self.box_width + 2 * self.PAD, box_h, QColor(20, 20, 40, 220))
-        p.setPen(QPen(QColor("#e53935") if len(lines) > self.max_lines else QColor("#9fa8da"), 2))
-        p.drawRect(1, 1, self.box_width + 2 * self.PAD - 2, box_h - 2)
-        p.setFont(self.font())
-        for i, line in enumerate(lines):
-            p.setPen(QColor("#ff5252") if i >= self.max_lines else Qt.white)
-            p.drawText(self.PAD, self.PAD + fm.ascent() + i * fm.lineSpacing(), line)
-
-
-class PreviewPanel(QWidget):
-    DEFAULTS = {"font": "", "size": 24, "width": 600, "lines": 3}
-
-    def __init__(self):
-        super().__init__()
-        self.path: Path | None = None
-        self.canvas = PreviewCanvas()
-        self.font_box = QFontComboBox()
-        self.size = QSpinBox(minimum=8, maximum=96)
-        self.width_box = QSpinBox(minimum=100, maximum=4000, singleStep=10, suffix=" px")
-        self.lines_box = QSpinBox(minimum=1, maximum=20)
-        self.status = QLabel()
-        form = QFormLayout()
-        form.addRow("字型", self.font_box)
-        form.addRow("字級", self.size)
-        form.addRow("對話框寬度", self.width_box)
-        form.addRow("最多行數", self.lines_box)
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("<b>畫面預覽</b>"))
-        lay.addLayout(form)
-        lay.addWidget(self.canvas, 1)
-        lay.addWidget(self.status)
-        self.load_settings(None)
-        for w in (self.size, self.width_box, self.lines_box):
-            w.valueChanged.connect(self.apply)
-        self.font_box.currentFontChanged.connect(self.apply)
-
-    def load_settings(self, root: Path | None):
-        self.path = root / "preview.json" if root else None
-        s = dict(self.DEFAULTS)
-        if self.path and self.path.exists():
-            s.update(json.loads(self.path.read_text(encoding="utf-8")))
-        for w in (self.font_box, self.size, self.width_box, self.lines_box):
-            w.blockSignals(True)
-        if s["font"]:
-            self.font_box.setCurrentFont(QFont(s["font"]))
-        self.size.setValue(s["size"])
-        self.width_box.setValue(s["width"])
-        self.lines_box.setValue(s["lines"])
-        for w in (self.font_box, self.size, self.width_box, self.lines_box):
-            w.blockSignals(False)
-        self.apply(save=False)
-
-    def apply(self, *_, save=True):
-        f = QFont(self.font_box.currentFont())
-        f.setPixelSize(self.size.value())
-        self.canvas.setFont(f)
-        self.canvas.box_width, self.canvas.max_lines = self.width_box.value(), self.lines_box.value()
-        self.refresh()
-        if save and self.path:
-            self.path.write_text(json.dumps({"font": f.family(), "size": self.size.value(),
-                                             "width": self.width_box.value(), "lines": self.lines_box.value()},
-                                            ensure_ascii=False, indent=2), encoding="utf-8")
-
-    def set_text(self, text):
-        self.canvas.text = text
-        self.refresh()
-
-    def refresh(self):
-        n, m = len(self.canvas.lines()), self.canvas.max_lines
-        self.status.setText(f"<span style='color:#e53935'>超框：{n} 行 / 上限 {m} 行</span>"
-                            if n > m else f"{n} 行 / 上限 {m} 行")
-        self.canvas.update()
+        self.setObjectName("page")
+        col = QVBoxLayout()
+        col.setSpacing(12)
+        col.addWidget(QLabel("開始一個漢化專案", objectName="h1"))
+        hint = QLabel("選擇遊戲資料夾，工具會辨識引擎、解包並抽出所有台詞，建立一個專案資料夾。\n"
+                      "已經有專案的話，直接開啟那個資料夾就能接著翻。", objectName="muted")
+        hint.setWordWrap(True)
+        col.addWidget(hint)
+        row = QHBoxLayout()
+        game = QPushButton(theme.icon("game", theme.INK), "開啟遊戲資料夾", objectName="primary")
+        proj = QPushButton(theme.icon("project"), "開啟專案")
+        game.clicked.connect(open_game)
+        proj.clicked.connect(open_project)
+        row.addWidget(game)
+        row.addWidget(proj)
+        row.addStretch()
+        col.addSpacing(8)
+        col.addLayout(row)
+        names = "、".join(c.title or c.name for c in engine.engines().values() if not c.name.startswith("test"))
+        col.addSpacing(16)
+        col.addWidget(QLabel(f"可辨識的引擎：{names or '（尚無）'}", objectName="muted"))
+        box = QWidget()
+        box.setLayout(col)
+        box.setMaximumWidth(560)
+        outer = QVBoxLayout(self)
+        outer.addStretch(2)
+        outer.addWidget(box, 0, Qt.AlignHCenter)
+        outer.addStretch(3)
 
 
 # ---- 背景工作 ----
 
 class Task(QThread):
-    """在背景執行 fn(step)，step(訊息) 會轉成 progress 訊號回到 UI 執行緒。"""
-    progress = Signal(str)
+    """在背景執行 fn(step)；step(階段, 比例) 轉成 progress 訊號回到 UI 執行緒。"""
+    progress = Signal(str, object)
     done = Signal(object)
     failed = Signal(str)
 
@@ -283,30 +235,46 @@ class Task(QThread):
 
     def run(self):
         try:
-            self.done.emit(self.fn(self.progress.emit))
+            self.done.emit(self.fn(lambda stage, fraction=None: self.progress.emit(stage, fraction)))
         except Exception as err:
             self.failed.emit(f"{type(err).__name__}: {err}")
 
 
-# ---- 引擎 options（通用鍵值表單） ----
+# ---- 專案設定：目標語言 + 引擎 options（通用鍵值表單） ----
+
+LANG_KEY = "target_lang"  # 存在 project.options，引擎與檢查工具都讀這個鍵
+LANGS = {"zh-Hant": "繁體中文", "zh-Hans": "簡體中文"}
+
 
 class OptionsDialog(QDialog):
     """值以 JSON 輸入（數字、true、清單、{"简": "簡"} 都行）；不是合法 JSON 就當字串。"""
 
     def __init__(self, options: dict, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("引擎選項")
-        self.resize(560, 360)
+        self.setWindowTitle("專案設定")
+        self.resize(600, 420)
+        self.lang = QComboBox()
+        for code, label in LANGS.items():
+            self.lang.addItem(label, code)
+        self.lang.setCurrentIndex(max(self.lang.findData(options.get(LANG_KEY, "zh-Hant")), 0))
+        lang_row = QHBoxLayout()
+        lang_row.addWidget(QLabel("譯文目標語言"))
+        lang_row.addWidget(self.lang)
+        lang_row.addStretch()
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["鍵", "值（JSON）"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.verticalHeader().hide()
         for k, v in options.items():
-            self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
+            if k != LANG_KEY:
+                self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
         add, rm = QPushButton("新增"), QPushButton("刪除選取")
         add.clicked.connect(lambda: self.add_row("", ""))
         rm.clicked.connect(lambda: [self.table.removeRow(r) for r in
                                     sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)])
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("套用")
+        bb.button(QDialogButtonBox.Cancel).setText("取消")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         row = QHBoxLayout()
@@ -315,7 +283,10 @@ class OptionsDialog(QDialog):
         row.addStretch()
         row.addWidget(bb)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("各引擎可用的選項見該引擎 README。改完通常要「重新解包」才生效。"))
+        lay.addLayout(lang_row)
+        lay.addSpacing(8)
+        lay.addWidget(QLabel("引擎選項", objectName="h2"))
+        lay.addWidget(QLabel("各引擎可用的鍵見該引擎 README。改完通常要「重新解包」才生效。", objectName="muted"))
         lay.addWidget(self.table)
         lay.addLayout(row)
 
@@ -326,7 +297,7 @@ class OptionsDialog(QDialog):
         self.table.setItem(r, 1, QTableWidgetItem(value))
 
     def options(self) -> dict:
-        out = {}
+        out = {LANG_KEY: self.lang.currentData()}
         for r in range(self.table.rowCount()):
             key = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
             raw = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
@@ -338,18 +309,25 @@ class OptionsDialog(QDialog):
         return out
 
 
+
+
 # ---- 主視窗 ----
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        load_builtin_engines()
         self.project: Project | None = None
-        self.setWindowTitle("Galgame 漢化工作站")
-        self.resize(1400, 800)
+        self.engine: engine.Engine | None = None
+        self.task: Task | None = None
+        self.pixmaps: dict[str, QPixmap | None] = {}
+        self.player = None
+        self.setWindowTitle("Galgame 漢化工作站[*]")
+        self.resize(1440, 860)
 
-        self.scenes = QListWidget()
-        self.search = QLineEdit(placeholderText="搜尋原文／譯文／說話人")
+        # 中間：搜尋列 + 表格
+        self.search = QLineEdit(placeholderText="搜尋原文、譯文或說話人")
+        self.search.addAction(theme.icon("search", theme.MUTED), QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
         self.status_filter = QComboBox()
         self.status_filter.addItem("全部狀態", None)
         for k, v in STATUS_TEXT.items():
@@ -358,66 +336,114 @@ class MainWindow(QMainWindow):
         self.table = QTableView()
         self.table.setModel(self.model)
         self.table.setSelectionBehavior(QTableView.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableView.DoubleClicked | QTableView.EditKeyPressed | QTableView.AnyKeyPressed)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.Stretch)
-        hh.setSectionResizeMode(2, QHeaderView.Stretch)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.preview = PreviewPanel()
-        self.pack_btn = QPushButton("打包")
-        self.pack_btn.setEnabled(False)
-
-        top = QHBoxLayout()
-        top.addWidget(self.search, 1)
-        top.addWidget(self.status_filter)
-        top.addWidget(self.pack_btn)
-        mid = QWidget()
+        for col, mode in ((COL_VOICE, QHeaderView.Fixed), (COL_SPEAKER, QHeaderView.ResizeToContents),
+                          (COL_SOURCE, QHeaderView.Stretch), (COL_TARGET, QHeaderView.Stretch),
+                          (COL_STATUS, QHeaderView.ResizeToContents)):
+            hh.setSectionResizeMode(col, mode)
+        hh.resizeSection(COL_VOICE, 34)
+        bar = QHBoxLayout()
+        bar.addWidget(self.search, 1)
+        bar.addWidget(self.status_filter)
+        mid = QWidget(objectName="page")
         ml = QVBoxLayout(mid)
-        ml.setContentsMargins(0, 0, 0, 0)
-        ml.addLayout(top)
+        ml.setContentsMargins(12, 12, 12, 0)
+        ml.addLayout(bar)
         ml.addWidget(self.table)
+
+        self.scenes = QListWidget()
+        self.scenes.setItemDelegate(SceneDelegate(self.scenes))
+        self.preview = PreviewPanel()
         split = QSplitter()
         for w in (self.scenes, mid, self.preview):
             split.addWidget(w)
-        split.setSizes([200, 850, 350])
-        self.setCentralWidget(split)
+        split.setSizes([230, 760, 450])
+        split.setStretchFactor(1, 1)
 
-        menu = self.menuBar().addMenu("檔案")
-        for text, key, slot in (("開啟遊戲資料夾…", QKeySequence.New, self.ask_game),
-                                ("開啟專案…", QKeySequence.Open, self.ask_project),
-                                ("立即存檔", QKeySequence.Save, self.save)):
-            act = QAction(text, self, shortcut=key)
-            act.triggered.connect(slot)
-            menu.addAction(act)
-        self.project_actions = []
-        for text, slot in (("引擎選項…", self.edit_options), ("重新解包／抽取", self.reextract)):
-            act = QAction(text, self, enabled=False)
-            act.triggered.connect(slot)
-            menu.addAction(act)
-            self.project_actions.append(act)
-        self.task: Task | None = None
-        review = QAction("標為已校對", self, shortcut="Ctrl+R")
-        review.triggered.connect(lambda: self.model.set_status(self.selected_rows(), "reviewed"))
-        self.menuBar().addMenu("編輯").addAction(review)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(EmptyState(self.ask_game, self.ask_project))
+        self.stack.addWidget(split)
+        self.setCentralWidget(self.stack)
+        self.build_actions()
 
-        self.save_timer = QTimer(self, singleShot=True, interval=1000)
+        self.save_timer = QTimer(self, singleShot=True, interval=AUTOSAVE_MS)
         self.save_timer.timeout.connect(self.save)
         self.model.edited.connect(self.on_edited)
         self.scenes.currentRowChanged.connect(self.apply_filter)
         self.search.textChanged.connect(self.apply_filter)
         self.status_filter.currentIndexChanged.connect(self.apply_filter)
         self.table.selectionModel().currentRowChanged.connect(self.update_preview)
-        self.pack_btn.clicked.connect(self.pack)
-        self.statusBar().showMessage("從「檔案 → 開啟遊戲資料夾」開始")
+        self.table.clicked.connect(lambda i: i.column() == COL_VOICE and self.play_voice(i.row()))
+        self.preview.play_requested.connect(lambda: self.play_voice())
+        self.statusBar().showMessage("尚未開啟專案")
 
-    # 對話框 → 實際動作（測試直接呼叫實際動作）
+    def build_actions(self):
+        tb = QToolBar("主要", movable=False)
+        tb.setIconSize(QSize(18, 18))
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.addToolBar(tb)
+        file_menu = self.menuBar().addMenu("檔案")
+        edit_menu = self.menuBar().addMenu("編輯")
+        self.project_actions = []
+
+        def act(text, icon, slot, key=None, menu=file_menu, toolbar=True, needs_project=True, tip=None):
+            a = QAction(theme.icon(icon), text, self)
+            if key:
+                a.setShortcut(key)
+            a.setToolTip(tip or (f"{text}（{QKeySequence(key).toString()}）" if key else text))
+            a.triggered.connect(slot)
+            menu.addAction(a)
+            if toolbar:
+                tb.addAction(a)
+            if needs_project:
+                a.setEnabled(False)
+                self.project_actions.append(a)
+            return a
+
+        act("開啟遊戲", "game", self.ask_game, QKeySequence.New, needs_project=False,
+            tip="開啟遊戲資料夾，自動辨識引擎並建立專案")
+        act("開啟專案", "project", self.ask_project, QKeySequence.Open, needs_project=False)
+        tb.addSeparator()
+        file_menu.addSeparator()
+        self.save_act = act("儲存", "save", self.save, QKeySequence.Save)
+        act("另存備份", "backup", self.save_backup, tip="把目前的專案文字另存一份到你選的資料夾")
+        self.autosave_act = QAction("自動儲存", self, checkable=True, checked=True)
+        file_menu.addAction(self.autosave_act)
+        tb.addSeparator()
+        file_menu.addSeparator()
+        act("匯入 CSV", "import", self.import_csv, tip="依 id 匯入譯文表（UTF-8 CSV）")
+        act("匯出 CSV", "export", self.export_csv, tip="匯出譯文表，Excel 可直接開啟")
+        tb.addSeparator()
+        file_menu.addSeparator()
+        act("專案設定", "options", self.edit_options, tip="目標語言與引擎選項")
+        act("重新解包", "refresh", self.reextract, tip="重新解包與抽取，保留已翻的譯文")
+        act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
+            "Ctrl+R", menu=edit_menu, toolbar=False)
+        act("播放語音", "play", lambda: self.play_voice(), "Ctrl+P", menu=edit_menu, toolbar=False)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        self.pack_act = QAction(theme.icon("pack", theme.INK), "打包輸出", self, enabled=False,
+                                toolTip="寫回譯文、重新打包並做往返校驗")
+        self.pack_act.triggered.connect(self.pack)
+        tb.addAction(self.pack_act)
+        tb.widgetForAction(self.pack_act).setObjectName("primary")
+        self.project_actions.append(self.pack_act)
+
+    # ---- 開專案 ----
     def ask_game(self):
         game = QFileDialog.getExistingDirectory(self, "選擇遊戲資料夾")
         if not game:
             return
         hits = engine.detect(Path(game))
         if not hits:
-            QMessageBox.warning(self, "無法辨識", "沒有任何引擎認得這個資料夾。")
+            QMessageBox.warning(self, "無法辨識", "沒有任何引擎認得這個資料夾。請確認選的是遊戲本體所在的資料夾。")
             return
         labels = [f"{c.title or c.name}（信心 {s:.0%}）" for s, c in hits]
         label, ok = QInputDialog.getItem(self, "選擇引擎", "偵測到的引擎：", labels, 0, False)
@@ -434,12 +460,21 @@ class MainWindow(QMainWindow):
 
     def run_task(self, title, fn, on_done):
         """背景跑 fn(step)；期間以視窗模態進度框擋住編輯（打包讀的就是這些條目）。"""
-        dlg = QProgressDialog(title, None, 0, 0, self)  # 引擎介面沒有百分比，用不定進度
+        dlg = QProgressDialog(title, None, 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
+
+        def progress(stage, fraction):
+            dlg.setLabelText(stage)
+            if fraction is None:
+                dlg.setRange(0, 0)  # 比例未知：不定進度
+            else:
+                dlg.setRange(0, 1000)
+                dlg.setValue(int(fraction * 1000))
+
         self.task = task = Task(fn, self)
-        task.progress.connect(dlg.setLabelText)
+        task.progress.connect(progress)
         task.done.connect(on_done)
         task.failed.connect(lambda msg: QMessageBox.critical(self, f"{title}失敗", msg))
         task.finished.connect(dlg.close)
@@ -448,22 +483,21 @@ class MainWindow(QMainWindow):
         return task
 
     def new_project(self, game, root, cls):
-        self.save()
+        if not self.confirm_discard():
+            return None
         return self.run_task("建立專案", lambda step: create_project(Path(game), Path(root), cls, step),
                              self.set_project)
 
     def reextract(self):
+        self.save()
         p = self.project
-        return self.new_project(p.game_dir, p.root, engine.get(p.engine))
-
-    def edit_options(self):
-        dlg = OptionsDialog(self.project.options, self)
-        if dlg.exec() == QDialog.Accepted:
-            self.project.options = dlg.options()
-            self.save()
+        return self.run_task("重新解包",
+                             lambda step: create_project(Path(p.game_dir), p.root, engine.get(p.engine), step),
+                             self.set_project)
 
     def open_project(self, root):
-        self.save()
+        if not self.confirm_discard():
+            return
         try:
             p = Project.load(Path(root))
             engine.get(p.engine)
@@ -474,16 +508,31 @@ class MainWindow(QMainWindow):
 
     def set_project(self, p: Project):
         self.project = p
+        self.engine = engine.get(p.engine)(p.options)
+        self.pixmaps.clear()
         self.model.set_entries(p.entries)
         self.preview.load_settings(p.root)
-        self.pack_btn.setEnabled(True)
-        for act in self.project_actions:
-            act.setEnabled(True)
-        self.setWindowTitle(f"Galgame 漢化工作站 — {p.root.name}（{p.engine}）")
+        self.preview.set_language(p.options.get(LANG_KEY, "zh-Hant"))
+        for a in self.project_actions:
+            a.setEnabled(True)
+        self.stack.setCurrentIndex(1)
+        self.setWindowTitle(f"{p.root.name}[*] — Galgame 漢化工作站（{self.engine.title or p.engine}）")
+        self.setWindowModified(False)
         self.refresh_scenes()
         self.scenes.setCurrentRow(0)
-        self.statusBar().showMessage(f"專案：{p.root}（{len(p.entries)} 句）")
+        if self.model.rowCount():
+            self.table.selectRow(0)
+        self.statusBar().showMessage(f"專案：{p.root}　共 {len(p.entries)} 句")
 
+    def edit_options(self):
+        dlg = OptionsDialog(self.project.options, self)
+        if dlg.exec() == QDialog.Accepted:
+            self.project.options = dlg.options()
+            self.engine = engine.get(self.project.engine)(self.project.options)
+            self.preview.set_language(self.project.options[LANG_KEY])
+            self.mark_dirty()
+
+    # ---- 場景與篩選 ----
     def refresh_scenes(self):
         row = max(self.scenes.currentRow(), 0)
         self.scenes.blockSignals(True)
@@ -493,11 +542,13 @@ class MainWindow(QMainWindow):
             s = stats.setdefault(e.scene, [0, 0])
             s[0] += e.status in ("translated", "reviewed")
             s[1] += 1
-        done = sum(d for d, _ in stats.values())
-        self.scenes.addItem(f"全部（{done}/{len(self.project.entries)}）")
+        all_item = QListWidgetItem("全部場景")
+        all_item.setData(PROGRESS_ROLE, (sum(d for d, _ in stats.values()), len(self.project.entries)))
+        self.scenes.addItem(all_item)
         for scene, (d, n) in stats.items():
-            item = QListWidgetItem(f"{scene or '（未分場景）'}（{d}/{n}）")
+            item = QListWidgetItem(scene or "（未分場景）")
             item.setData(Qt.UserRole, scene)
+            item.setData(PROGRESS_ROLE, (d, n))
             self.scenes.addItem(item)
         self.scenes.setCurrentRow(row)
         self.scenes.blockSignals(False)
@@ -510,25 +561,144 @@ class MainWindow(QMainWindow):
     def selected_rows(self):
         return sorted({i.row() for i in self.table.selectionModel().selectedRows()})
 
-    def update_preview(self, cur, _=None):
-        if cur.isValid():
-            e = self.model.rows[cur.row()]
-            self.preview.set_text(e.target or e.source)
+    # ---- 預覽與語音（資源一律經 Engine.resource） ----
+    def resource(self, name) -> Path | None:
+        if not name or not self.engine:
+            return None
+        try:
+            return self.engine.resource(self.project.root / "work", name)
+        except Exception as err:  # 預覽資源壞掉不該影響翻譯
+            self.statusBar().showMessage(f"讀取資源 {name} 失敗：{err}", 5000)
+            return None
+
+    def pixmap(self, name) -> QPixmap | None:
+        if name not in self.pixmaps:
+            path = self.resource(name)
+            pm = QPixmap(str(path)) if path else None
+            self.pixmaps[name] = pm if pm and not pm.isNull() else None
+        return self.pixmaps[name]
+
+    def update_preview(self, cur=None, _=None):
+        cur = cur if cur is not None else self.table.currentIndex()
+        if not cur.isValid():
+            return
+        e = self.model.rows[cur.row()]
+        m = e.meta
+        tb = m.get("textbox") or {}
+        rect = tb.get("rect")
+        self.preview.set_scene(
+            e.source, e.target, e.speaker,
+            bg=self.pixmap(m.get("bg")),
+            sprites=[pm for pm in map(self.pixmap, m.get("sprites") or []) if pm],
+            box_image=self.pixmap(tb.get("image")),
+            box_rect=QRect(*rect) if rect and len(rect) == 4 else None,
+            has_voice=bool(m.get("voice")))
+
+    def play_voice(self, row=None):
+        row = self.table.currentIndex().row() if row is None else row
+        if not 0 <= row < len(self.model.rows):
+            return
+        e = self.model.rows[row]
+        path = self.resource(e.meta.get("voice"))
+        if not path:
+            self.statusBar().showMessage("這句沒有可播放的語音", 3000)
+            return
+        self.play_file(Path(path))
+
+    def play_file(self, path: Path):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer  # 延遲載入：沒有音效裝置也能開視窗
+        if self.player is None:
+            self.player = QMediaPlayer(self)
+            self.player.setAudioOutput(QAudioOutput(self.player))
+            self.player.errorOccurred.connect(
+                lambda _e, msg: self.statusBar().showMessage(f"語音播放失敗：{msg}", 5000))
+        self.player.stop()
+        self.player.setSource(QUrl.fromLocalFile(str(path)))
+        self.player.play()
+        self.statusBar().showMessage(f"播放 {path.name}", 3000)
+
+    # ---- 儲存 ----
+    def mark_dirty(self):
+        self.setWindowModified(True)
+        if self.autosave_act.isChecked():
+            self.save_timer.start()
 
     def on_edited(self):
-        self.save_timer.start()
-        self.update_preview(self.table.currentIndex())
+        self.mark_dirty()
+        self.update_preview()
         self.refresh_scenes()
 
     def save(self):
         self.save_timer.stop()
-        if self.project:
-            self.project.save()
-            self.statusBar().showMessage("已存檔", 2000)
+        if self.project and self.isWindowModified():
+            try:
+                self.project.save()
+            except OSError as err:
+                QMessageBox.critical(self, "儲存失敗", f"{err}\n譯文還在視窗裡，請換個位置另存備份。")
+                return False
+            self.setWindowModified(False)
+            self.statusBar().showMessage(f"已儲存 {time.strftime('%H:%M:%S')}", 4000)
+        return True
 
-    def pack(self):
+    def confirm_discard(self) -> bool:
+        """有未儲存的修改時問一次；回傳 False 表示使用者取消。"""
+        if not (self.project and self.isWindowModified()):
+            return True
+        ans = QMessageBox.question(self, "尚未儲存", "譯文有修改還沒儲存，要先儲存嗎？",
+                                   QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if ans == QMessageBox.Save:
+            return self.save()
+        return ans == QMessageBox.Discard
+
+    def save_backup(self, dest=None):
+        dest = dest or QFileDialog.getExistingDirectory(self, "選擇備份存放位置")
+        if not dest:
+            return None
+        if not self.save():
+            return None
+        p = self.project
+        target = Path(dest) / f"{p.root.name}-備份-{time.strftime('%Y%m%d-%H%M%S')}"
+        target.mkdir(parents=True)
+        shutil.copy2(p.root / "project.json", target)
+        shutil.copytree(p.root / "text", target / "text")
+        if (p.root / "preview.json").exists():
+            shutil.copy2(p.root / "preview.json", target)
+        self.statusBar().showMessage(f"已另存備份到 {target}", 6000)
+        return target
+
+    def export_csv(self, path=None):
+        path = path or QFileDialog.getSaveFileName(self, "匯出譯文表", f"{self.project.root.name}.csv",
+                                                   "CSV (*.csv)")[0]
+        if path:
+            self.project.export_csv(Path(path))
+            self.statusBar().showMessage(f"已匯出 {path}", 5000)
+
+    def import_csv(self, path=None):
+        path = path or QFileDialog.getOpenFileName(self, "匯入譯文表", "", "CSV (*.csv)")[0]
+        if not path:
+            return
+        try:
+            unknown = self.project.import_csv(Path(path))
+        except (OSError, ValueError) as err:
+            QMessageBox.critical(self, "匯入失敗", str(err))
+            return
+        self.model.set_entries(self.project.entries)
+        self.apply_filter()
+        self.refresh_scenes()
+        self.mark_dirty()
         self.save()
-        return self.run_task("打包", lambda step: build(self.project, step), self.show_build_result)
+        msg = f"已匯入 {path}"
+        if unknown:
+            QMessageBox.warning(self, "部分列沒有對應",
+                                f"{len(unknown)} 列的 id 在專案裡找不到，已略過：\n" + "\n".join(unknown[:30]))
+        self.statusBar().showMessage(msg, 5000)
+
+    # ---- 打包 ----
+    def pack(self):
+        if not self.save():
+            return None
+        return self.run_task("打包輸出", lambda step: build(self.project, step), self.show_build_result)
 
     def show_build_result(self, result):
         out, problems = result
@@ -541,5 +711,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, ev):
         if self.task and self.task.isRunning():
             self.task.wait()  # 解包/打包寫到一半就關會留下半套檔案
-        self.save()
+        if not self.confirm_discard():
+            ev.ignore()
+            return
         super().closeEvent(ev)
