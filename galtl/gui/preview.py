@@ -277,11 +277,13 @@ class PreviewPanel(QWidget):
     def load_settings(self, root: Path | None):
         self.path = root / "preview.json" if root else None
         s = dict(self.DEFAULTS)
-        if self.path and self.path.exists():
-            s.update(json.loads(self.path.read_text(encoding="utf-8")))
+        try:
+            saved = json.loads(self.path.read_text(encoding="utf-8")) if self.path and self.path.exists() else {}
+        except (OSError, ValueError):  # 寫到一半當掉等：用預設版面，不要擋住整個專案
+            saved = {}
+        s.update(saved if isinstance(saved, dict) else {})
         self.settings = s
-        self.res_auto = bool(self.path) and not (self.path.exists() and "res" in json.loads(
-            self.path.read_text(encoding="utf-8")))  # 沒存過解析度：第一張背景到了就照它的尺寸
+        self.res_auto = bool(self.path) and "res" not in saved  # 沒存過解析度：第一張背景到了就照它的尺寸
         for w in self.controls:
             w.blockSignals(True)
         if s["font"]:
