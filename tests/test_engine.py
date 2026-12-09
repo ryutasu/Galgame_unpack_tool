@@ -1,0 +1,79 @@
+"""用一個玩具引擎走完整條 detect → unpack → extract → inject → repack → verify，
+同時當作新引擎的寫法範例。"""
+from pathlib import Path
+
+import pytest
+
+from galtl import engine
+from galtl.engine import Engine
+from galtl.project import Entry, Project, merge
+
+
+@engine.register
+class LinesEngine(Engine):
+    """遊戲目錄裡的 *.lines：每行一句 UTF-8 原文。"""
+    name = "test-lines"
+
+    @classmethod
+    def detect(cls, game_dir):
+        return 1.0 if any(game_dir.glob("*.lines")) else 0.0
+
+    def unpack(self, game_dir, work_dir):
+        for f in game_dir.glob("*.lines"):
+            (work_dir / f.name).write_bytes(f.read_bytes())
+
+    def extract(self, work_dir):
+        return [Entry(f"{f.stem}#{i}", line, scene=f.stem)
+                for f in sorted(work_dir.glob("*.lines"))
+                for i, line in enumerate(f.read_text(encoding="utf-8").splitlines())]
+
+    def inject(self, work_dir, entries):
+        by_scene = {}
+        for e in entries:
+            by_scene.setdefault(e.scene, []).append(e.target or e.source)
+        for scene, lines in by_scene.items():
+            (work_dir / f"{scene}.lines").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def repack(self, work_dir, out_dir):
+        for f in work_dir.glob("*.lines"):
+            (out_dir / f.name).write_bytes(f.read_bytes())
+
+    def verify(self, work_dir):
+        return []
+
+
+def test_full_roundtrip(tmp_path: Path):
+    game, work, out, proj = (tmp_path / n for n in ("game", "work", "out", "proj"))
+    for d in (game, work, out):
+        d.mkdir()
+    (game / "s01.lines").write_text("おはよう\nさようなら\n", encoding="utf-8")
+
+    (score, cls), *_ = engine.detect(game)
+    assert cls is LinesEngine and score == 1.0
+
+    eng = cls()
+    eng.unpack(game, work)
+    p = Project(proj, cls.name, str(game), entries=eng.extract(work))
+    p.entries[0].target, p.entries[0].status = "早安", "translated"
+    p.save()
+
+    p = Project.load(proj)
+    eng.inject(work, p.entries)
+    eng.repack(work, out)
+    assert (out / "s01.lines").read_text(encoding="utf-8") == "早安\nさようなら\n"
+    assert (game / "s01.lines").read_text(encoding="utf-8") == "おはよう\nさようなら\n"  # 遊戲目錄不動
+    assert eng.verify(work) == []
+    # 重新抽取（work 已注入）→ id 穩定，合併後譯文還在
+    assert merge(p.entries, LinesEngine().extract(game))[0].target == "早安"
+
+
+def test_detect_skips_zero(tmp_path):
+    assert all(cls is not LinesEngine for _, cls in engine.detect(tmp_path))
+
+
+def test_register_rules():
+    assert engine.get("test-lines") is LinesEngine
+    with pytest.raises(ValueError):
+        engine.register(type("Nameless", (LinesEngine,), {"name": ""}))
+    with pytest.raises(ValueError):
+        engine.register(type("Dup", (LinesEngine,), {}))

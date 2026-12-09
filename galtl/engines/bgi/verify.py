@@ -8,16 +8,16 @@
   2. 覆盖：字符串池里的文本串是否都被 0x03 指令引用到（应为 0 条未引用）
   3. 引用：池中形如 S1_010 / EP1_010 的标签是否有对应文件
 
-本脚本与 bgi_bcs.py 同在 tool/bgi/，操心術０ / ∞ 共用，按当前工作目录读取剧本。
+本脚本与 bgi_bcs.py 同在 galtl/engines/bgi/，操心術０ / ∞ 共用，按当前工作目录读取剧本。
 
 用法（在各自游戏目录下执行）
     操心術０：
         cd 操心術０
-        uv run --no-project python ../../../tool/bgi/verify.py
+        uv run --no-project python <repo>/galtl/engines/bgi/verify.py
 
     操心術∞：
         cd 操心術∞
-        uv run --no-project python ../../../tool/bgi/verify.py
+        uv run --no-project python <repo>/galtl/engines/bgi/verify.py
 
 参数
     src            剧本目录，默认 ./original

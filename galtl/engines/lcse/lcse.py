@@ -28,8 +28,8 @@ LC-ScriptEngine (Nexton LikeC) 编译脚本解包器
     即可还原出每个菜单的所有选项。
 
 用法
-    uv run --no-project python tool/lcse/lcse.py "大催眠/original" \
-        -o "大催眠/_unpacked" --config tool/lcse/config_daisaimin.json
+    uv run --no-project python galtl/engines/lcse/lcse.py "大催眠/original" \
+        -o "大催眠/_unpacked" --config galtl/engines/lcse/config_daisaimin.json
 
 参数
     src                 剧本目录（默认 ./original）

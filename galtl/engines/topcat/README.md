@@ -45,8 +45,8 @@ u16 源码行号
 
 ```bash
 cd "A:/Galgame/_unpack-scenario/操心術 系列/操心術３"
-python ../../tool/topcat/tct_script.py            # 默认 TXT/*.TCT -> SCRIPT/
-python ../../tool/topcat/tct_script.py "TXT/*.TCT" SCRIPT
+python <repo>/galtl/engines/topcat/tct_script.py            # 默认 TXT/*.TCT -> SCRIPT/
+python <repo>/galtl/engines/topcat/tct_script.py "TXT/*.TCT" SCRIPT
 ```
 
 参数：`[TCT 通配符] [输出目录] [--tsv]`，默认 `TXT/*.TCT` → `SCRIPT`；输出目录传空串则打到 stdout。

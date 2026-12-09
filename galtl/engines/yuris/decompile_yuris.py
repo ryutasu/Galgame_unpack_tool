@@ -26,7 +26,7 @@
 
 示例（uv 临时环境，不落 venv）：
     uv run --python 3.13 --with murmurhash2 --with xor_cipher --with deflate \
-        python tool/yu-ris/decompile_yuris.py <ysbin> <out> --yuri E:/Software/galgame/yuri
+        python galtl/engines/yuris/decompile_yuris.py <ysbin> <out> --yuri E:/Software/galgame/yuri
 """
 import argparse
 import os

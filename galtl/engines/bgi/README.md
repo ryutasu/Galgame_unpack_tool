@@ -167,22 +167,22 @@ Soushin0 flow_s1 L38  姫神七聖 → L48 → S1_130a  星月晶 → L52 → L5
 
 ```bash
 cd A:/Galgame/_unpack-scenario
-CFG=tool/bgi/config_soushinjutsu.json
+CFG=galtl/engines/bgi/config_soushinjutsu.json
 
 G="操心術 系列/操心術０"
-uv run --no-project python tool/bgi/bgi_bcs.py "$G/original" -o "$G/_unpacked" --config "$CFG"
-uv run --no-project python tool/bgi/verify.py "$G/original" -o "$G/_verify.log"
+uv run --no-project python galtl/engines/bgi/bgi_bcs.py "$G/original" -o "$G/_unpacked" --config "$CFG"
+uv run --no-project python galtl/engines/bgi/verify.py "$G/original" -o "$G/_verify.log"
 
 G="操心術 系列/操心術∞"
-uv run --no-project python tool/bgi/bgi_bcs.py "$G/original" -o "$G/_unpacked" --config "$CFG"
-uv run --no-project python tool/bgi/verify.py "$G/original" -o "$G/_verify.log"
+uv run --no-project python galtl/engines/bgi/bgi_bcs.py "$G/original" -o "$G/_unpacked" --config "$CFG"
+uv run --no-project python galtl/engines/bgi/verify.py "$G/original" -o "$G/_verify.log"
 ```
 
 也可以进游戏目录跑，省掉 `-o`（默认 `./_unpacked`），但 `--config` 要给对路径：
 
 ```bash
 cd "操心術 系列/操心術０"
-uv run --no-project python ../../tool/bgi/bgi_bcs.py --config ../../tool/bgi/config_soushinjutsu.json
+uv run --no-project python galtl/engines/bgi/bgi_bcs.py --config galtl/engines/bgi/config_soushinjutsu.json
 ```
 
 参数：

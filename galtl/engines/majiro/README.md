@@ -40,13 +40,13 @@
 
 ```bash
 cd A:/Galgame/_unpack-scenario
-CFG=tool/majiro/config_3tsunosaimin.json
+CFG=galtl/engines/majiro/config_3tsunosaimin.json
 
 # 剧情：11 章
-python tool/majiro/extract.py "3つの催眠/scenario" "3つの催眠/out" --config "$CFG"
+python galtl/engines/majiro/extract.py "3つの催眠/scenario" "3つの催眠/out" --config "$CFG"
 
 # 单文件排查
-python tool/majiro/inspect_mjo.py "3つの催眠/scenario/three01.mjo" 40
+python galtl/engines/majiro/inspect_mjo.py "3つの催眠/scenario/three01.mjo" 40
 ```
 
 `extract.py` 的默认值 `../scenario`、`../out` 是相对当前目录的，**建议显式传参**。
