@@ -153,3 +153,40 @@ key 穷举补上。
 - `original/` 是完整密文（115 个，**不要删**）；`_plain/` 是解出的 UTF-16LE 明文，可随时重建。
 - KrkrDump 只用于当初取样，产物已固化在日常流程之外，正常提取不需要它（原因与用法见上文
   「对 KrkrDump 的依赖」）。
+
+---
+
+## 漢化流程（`engine.py`、`xp3.py`、`ks.py`）
+
+适用：**未加密的标准 XP3 + 明文 KAG `.ks`**（CP932 / UTF-8 / UTF-16LE 均可）。加密作品先用上面的
+`decrypt_ks.py` 或外部工具解出明文，这一层不处理加密（加密条目会被跳过）。
+
+| 文件 | 作用 |
+|---|---|
+| `xp3.py` | XP3 读写：v1/v2 头、zlib 索引与数据段、多段文件、adler32 校验、未知 chunk 原样保留；未修改文件搬运原始段字节，「解包不改再封包」逐字节一致。也可当 CLI：`python -m galtl.engines.kirikiri.xp3 list/unpack/pack/repack` |
+| `ks.py` | `.ks` 逐行抽取可翻译本文（对白、`*label|标题`），跳过注释、`@` 指令、`[iscript]` 块；回写只替换本文，行首/行尾 tag 与换行原样保留，改过的文件以 UTF-16LE+BOM 写出 |
+| `engine.py` | `KiriKiriEngine`：`unpack` 只解 `.ks` 到 `work/orig/`；条目 id = `包内路径#行号`；`inject` 写 `work/patch/`；`repack` 打成 `patch.xp3`（游戏已有则 `patchN.xp3`）；`verify` 检查每个封包原样重封与原档一致、每个脚本解码再编码与原档一致 |
+
+译文里的换行会转成 `[r]`；行中间的 tag（`[r]`、`[ruby …]` 等）译者必须原样保留。
+
+### 中文显示方案（调查结论，**未经真实游戏验证**）
+
+1. **脚本编码**：吉里吉里2 读到 UTF-16LE BOM 就按 Unicode 解（催眠日記的脚本本身就是 UTF-16LE+BOM，已证明可行）；
+   无 BOM 时按系统 ANSI 码页（日文系统 CP932）。所以译文脚本一律写 UTF-16LE+BOM，在中文系统上也不会乱码。
+   吉里吉里Z 同样认 BOM。
+2. **没翻译的 CP932 脚本**在非日文系统上仍会乱码，需要转区工具（Locale Emulator）或把全部 `.ks` 都转成 UTF-16
+   放进 patch（后续可加选项，尚未实现）。
+3. **字体**：KAG 的字体在 `Config.tjs`（`defaultFace` / `userFace` 等）和脚本 `[deffont face=…]` / `[font face=…]`
+   指定，原作多为 MS ゴシック/明朝，缺简繁汉字时会显示方块或落到系统替代字体。做法：patch 里放改过 face 的
+   `Config.tjs`（或在首个脚本加 `[deffont face="微软雅黑"]`），必要时随补丁附字体并说明安装。
+4. **预渲染字体**：若游戏用 `mapPrerenderedFont` 加载 `.tft`，只含原作用到的日文字形，必须用吉里吉里附带的
+   字体生成工具按译文字符集重新生成，否则中文全缺字。
+5. **patch.xp3 的放法**：目前文件平放在 patch 根目录（吉里吉里按文件名在 autopath 中查找），同名冲突时报错；
+   是否所有作品都会优先读 patch 根目录，需拿真实游戏确认。
+
+### 尚未经真实游戏验证的部分
+
+- 所有测试都是合成 XP3（`tests/test_kirikiri.py`）；真实封包的 v2 垫子头、`time`/krkrz 额外 chunk、多段文件只按格式文档实现。
+- patch.xp3 平放 / `patchN.xp3` 命名能否被各作读到。
+- 抽取规则对各作自订宏（说话人标签、选项宏如 `[link]`/`@seladd text=`）的覆盖程度；目前不识别说话人。
+- 上面的中文字体方案。
