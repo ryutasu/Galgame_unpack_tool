@@ -119,9 +119,9 @@ class BgiEngine(Engine):
                     if body:
                         (orig / name).write_bytes(body)
                         src[name] = arc.name
-        # 遊戲根目錄裡的散檔優先於 .arc（引擎本身也是這樣讀）
+        # 只有 .arc 裡沒有的腳本才取根目錄散檔（實測 Houkago 引擎不讀根目錄散檔）
         for f in game_dir.iterdir():
-            if f.is_file() and f.suffix == "" and f.open("rb").read(16) in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
+            if f.is_file() and f.suffix == "" and f.name not in src and f.open("rb").read(16) in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
                 body = _script_body(f.read_bytes())
                 if body:
                     (orig / f.name).write_bytes(body)

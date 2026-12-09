@@ -264,6 +264,31 @@ def test_dsc_compress(data):
     assert len(data) < 1000 or len(packed) < len(data) // 2  # 有 LZ 回參
 
 
+def test_repack_rebuilds_each_source_arc(tmp_path):
+    """腳本分屬兩個封包：只重建含被改腳本的封包，各自用原檔名輸出。"""
+    game, work, out = (tmp_path / n for n in ("game", "work", "out"))
+    for d in (game, work, out):
+        d.mkdir()
+    a = bcs_of(["こんにちは。", "message"])
+    b = bcs_of(["静かな夜。", "message"])
+    (game / "scr_a.arc").write_bytes(bgi_arc.write([("sa", dsc_compress(a)), ("x", b"keep")]))
+    (game / "other.arc").write_bytes(bgi_arc.write([("sb", b), ("bg", b"CompressedBG___\x00")]))
+    (game / "data.arc").write_bytes(bgi_arc.write([("sc", bcs_of(["未改", "message"]))]))
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    assert eng._info(work)["source"] == {"sa": "scr_a.arc", "sb": "other.arc", "sc": "data.arc"}
+    entries = {e.source: e for e in eng.extract(work)}
+    entries["こんにちは。"].target, entries["静かな夜。"].target = "甲", "乙"
+    eng.inject(work, list(entries.values()))
+    eng.repack(work, out)
+    assert sorted(f.name for f in out.iterdir()) == ["other.arc", "scr_a.arc"]
+    pa, pb = (dict(bgi_arc.read((out / n).read_bytes())) for n in ("scr_a.arc", "other.arc"))
+    assert pa["sa"].startswith(bgi_res.DSC_MAGIC) and pa["x"] == b"keep"  # 原本壓縮的照樣壓縮
+    assert "甲".encode("cp932") in bgi_res.dsc_decompress(pa["sa"])
+    assert "乙".encode("cp932") in pb["sb"] and not pb["sb"].startswith(bgi_res.DSC_MAGIC)
+    assert eng.verify(work) == []
+
+
 def test_repack_keeps_dsc(tmp_path):
     game, work, out = _game(tmp_path, dsc=True)
     eng = BgiEngine()
