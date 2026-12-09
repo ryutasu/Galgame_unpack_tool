@@ -69,10 +69,12 @@ def rename(font, family: str) -> None:
     name = font["name"]
     style = name.getDebugName(2) or "Regular"
     for rec in list(name.names):
+        # Mac 平台（platformID 1）的名稱是單位元組編碼，中文名寫不進去：那些紀錄改用 ASCII 名
+        fam = family if rec.platformID in (0, 3) else ps
         if rec.nameID in (1, 16):
-            name.setName(family, rec.nameID, rec.platformID, rec.platEncID, rec.langID)
+            name.setName(fam, rec.nameID, rec.platformID, rec.platEncID, rec.langID)
         elif rec.nameID == 4:
-            full = family if style == "Regular" else f"{family} {style}"
+            full = fam if style == "Regular" else f"{fam} {style}"
             name.setName(full, 4, rec.platformID, rec.platEncID, rec.langID)
         elif rec.nameID == 6:
             name.setName(f"{ps}-{style.replace(' ', '')}", 6, rec.platformID, rec.platEncID, rec.langID)

@@ -83,6 +83,7 @@ def no_modal(monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Discard)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.Ok)
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", False))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: pytest.fail(f"錯誤對話框：{a[2]}"))
 
 
 @pytest.fixture
@@ -442,3 +443,26 @@ def test_merge_from_packed_game_in_background(win, qtbot, tmp_path):
     task.wait()
     assert dlg.run_merge().adopted == 1 and win.project.entries[0].target == "早安"
     dlg.reject()
+
+
+def test_make_font_after_pack(win, qtbot, tmp_path, monkeypatch):
+    pytest.importorskip("fontTools")
+    import json as _json
+
+    from fontTools.ttLib import TTFont
+
+    from galtl.tools.fontgen import tiny_font
+    out = win.project.root / "out"
+    out.mkdir(exist_ok=True)
+    (out / "galtl_charmap.json").write_text(_json.dumps({"這": "A", "們": "B"}, ensure_ascii=False), encoding="utf-8")
+    src = tmp_path / "zh.ttf"
+    tiny_font({"這": 500, "A": 300, "B": 300}, src)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
+    task = win.make_font(str(src), "測試字型")
+    qtbot.waitUntil(lambda: bool(shown), timeout=10000)
+    task.wait()
+    font = win.project.root / "font" / "測試字型.ttf"
+    cmap = TTFont(str(font)).getBestCmap()
+    assert cmap[ord("A")] == cmap[ord("這")]
+    assert "安裝" in shown[0] and "缺少 1 個字" in shown[0] and "們" in shown[0]

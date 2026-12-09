@@ -181,6 +181,7 @@ def move_out_added(game: Path, backup: Path, names: list[str]) -> Path:
 
 # ---- 輸出完整遊戲資料夾（原遊戲不動；成品覆蓋同名檔） ----
 
+CHARMAP_FILE = "galtl_charmap.json"  # 引擎打包時寫進 out/ 的借字表（原字 -> 借字），有它才需要借字字型
 EXCLUDE_KEY = "export_exclude"  # project.options：輸出完整遊戲時略過的路徑樣式，如 ["savedata/*", "*.sav"]
 
 
@@ -739,6 +740,8 @@ class MainWindow(QMainWindow):
             tip="把組員的專案、譯文包或漢化版遊戲合併進本專案")
         act("匯出譯文包…", "export", lambda: self.export_translations(), menu=collab_menu, toolbar=False,
             tip="把你的譯文匯出成 .galtr 交給統整者")
+        act("產生借字字型…", "pack", lambda: self.make_font(), toolbar=False,
+            tip="打包用了借字表時，產生讓遊戲顯示中文的字型")
         act("設定我的名稱…", "options", self.ask_user_name, menu=collab_menu, toolbar=False, needs_project=False)
         tb.addSeparator()
         file_menu.addSeparator()
@@ -1320,15 +1323,64 @@ class MainWindow(QMainWindow):
                           "打包完成，但校驗有問題" if problems else "打包完成",
                           (f"成品：{out}\n\n" + "\n".join(problems[:50])) if problems
                           else f"校驗通過。\n成品：{out}\n\n按「套用到遊戲資料夾」會先備份遊戲原檔再複製成品。", parent=self)
+        font_btn = box.addButton("產生借字字型…", QMessageBox.ActionRole) if (out / CHARMAP_FILE).exists() else None
+        if font_btn:
+            box.setInformativeText("這次的譯文用了借字表：遊戲要搭配借字字型才會顯示正確的中文，請按「產生借字字型」。")
         export_btn = box.addButton("輸出完整遊戲…", QMessageBox.AcceptRole)
         apply_btn = box.addButton("套用到遊戲資料夾", QMessageBox.ActionRole)
         box.addButton("只要補丁檔", QMessageBox.RejectRole)
         box.setDefaultButton(export_btn)
         box.exec()
-        if box.clickedButton() is export_btn:
+        if font_btn and box.clickedButton() is font_btn:
+            self.make_font()
+        elif box.clickedButton() is export_btn:
             self.export_game()
         elif box.clickedButton() is apply_btn:
             self.apply_to_game()
+
+    def make_font(self, src=None, family=None):
+        """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。"""
+        p = self.project
+        cmap_path = p.root / "out" / CHARMAP_FILE
+        if not cmap_path.exists():
+            QMessageBox.information(self, "產生借字字型", "這次打包沒有用到借字表，不需要借字字型。")
+            return None
+        if src is None:
+            src, _ = QFileDialog.getOpenFileName(self, "選擇中文字型檔（要有譯文用到的字）", "",
+                                                 "字型 (*.ttf *.otf *.ttc);;所有檔案 (*)")
+            if not src:
+                return None
+        if family is None:
+            family, ok = QInputDialog.getText(
+                self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名）：",
+                text=p.options.get("font_name") or "GalTL 漢化字型")
+            if not ok or not family.strip():
+                return None
+        family = family.strip()
+        charmap = json.loads(cmap_path.read_text(encoding="utf-8"))
+        safe = "".join(c for c in family if c not in '\\/:*?"<>|') or "font"
+        dest = p.root / "font" / (safe + (".otf" if Path(src).suffix.lower() == ".otf" else ".ttf"))
+
+        def run(step):
+            from galtl.tools.fontgen import build_font
+            step("產生借字字型中…", None)
+            dest.parent.mkdir(exist_ok=True)
+            return build_font(src, charmap, dest, family)
+
+        def done(missing):
+            msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」），"
+                   f"並在遊戲裡使用名為「{family}」的字型，中文才會正確顯示。"
+                   "\n若引擎選項有 font_name，請設成同一個名稱後重新打包。")
+            if missing:
+                msg += f"\n\n這個字型缺少 {len(missing)} 個字，遊戲裡會顯示成借用字：\n" + "".join(missing[:200])
+            box = QMessageBox(QMessageBox.Warning if missing else QMessageBox.Information, "借字字型", msg, parent=self)
+            open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
+            box.addButton("關閉", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest.parent)))
+
+        return self.run_task("產生借字字型", run, done)
 
     def export_game(self, dest=None):
         """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。"""
