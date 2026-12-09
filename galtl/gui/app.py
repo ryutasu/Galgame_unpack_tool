@@ -4,10 +4,13 @@ GUI 只透過 galtl.engine 的 Engine 介面與引擎溝通，不含任何引擎
 專案資料夾除了 galtl.project 格式（project.json、text/、.backup/）外，GUI 另用：
     work/          引擎的 work_dir（unpack 產物，inject 寫回處）
     out/           引擎的 out_dir（repack 成品，每次打包清空重建）
+    game_backup/   「套用到遊戲資料夾」時被覆蓋的遊戲原檔（只備份第一次，供還原）
     preview.json   畫面預覽設定
+使用者層級的設定（介面縮放、表格字級）存在 QSettings("galtl", "gui")。
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import shutil
 import time
@@ -18,12 +21,14 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractTableModel, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal,
+    QAbstractTableModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSettings, QSize, Qt, QThread, QTimer, QUrl,
+    Signal,
 )
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
+    QApplication, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+    QProgressDialog, QPushButton,
     QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTableView, QTableWidget, QTableWidgetItem,
     QToolBar, QVBoxLayout, QWidget, QSizePolicy,
 )
@@ -35,7 +40,9 @@ from . import theme
 from .preview import PreviewPanel
 
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
-NL = "↵"  # 表格單行編輯，換行以 ↵ 顯示/輸入
+TEXT_PT = 12          # 表格與編輯框預設字級（pt；Qt 會再乘上系統 DPI 縮放，1080p/4K 都清楚）
+UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
+BACKUP_DIR = "game_backup"
 AUTOSAVE_MS = 3000
 PREFETCH = 5  # 預覽圖預載往後幾句
 PIXMAP_CACHE = 120  # 記憶體裡最多留幾張解碼好的預覽圖（800×600 約 2 MB 一張）
@@ -95,6 +102,120 @@ def sprite_pos(s) -> QPoint | None:
     return None
 
 
+# ---- 套用到遊戲資料夾／還原（只複製與備份，絕不刪除） ----
+
+ADDED_LIST = "_added.json"  # 套用時遊戲裡原本沒有、由本工具新增的檔案
+STASH_DIR = "_moved_out"    # 使用者同意後，把工具新增的檔案從遊戲資料夾移到這裡（不刪除）
+
+
+def _files(root: Path, skip=()) -> list[Path]:
+    return sorted(p.relative_to(root) for p in root.rglob("*")
+                  if p.is_file() and p.relative_to(root).parts[0] not in skip)
+
+
+def excluded(rel: str, patterns) -> bool:
+    return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.split("/")[0], pat) for pat in patterns)
+
+
+def game_outputs(out: Path, extras=()) -> list[Path]:
+    """成品資料夾裡要放進遊戲的檔案（去掉引擎標示的 out_extras，如借字表）。"""
+    return [r for r in (_files(out) if out.is_dir() else []) if not excluded(r.as_posix(), extras)]
+
+
+def apply_to_game(out: Path, game: Path, backup: Path, extras=()) -> tuple[list[str], list[str]]:
+    """把成品複製進遊戲資料夾。會被覆蓋的原檔先備份到 backup（只在第一次備份，之後保留最初的原檔）。
+
+    回傳 (複製的檔案, 其中遊戲原本沒有的檔案)。先全部備份完才開始覆蓋。
+    """
+    out, game, backup = Path(out), Path(game), Path(backup)
+    files = game_outputs(out, extras)
+    if not files:
+        raise ValueError("成品資料夾是空的，請先打包。")
+    if not game.is_dir():
+        raise ValueError(f"找不到遊戲資料夾：{game}")
+    backup.mkdir(parents=True, exist_ok=True)
+    added_path = backup / ADDED_LIST
+    added = set(json.loads(added_path.read_text(encoding="utf-8"))) if added_path.exists() else set()
+    for rel in files:
+        dst, bak = game / rel, backup / rel
+        if rel.as_posix() in added or bak.exists():
+            continue
+        if dst.exists():
+            bak.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dst, bak)
+        else:
+            added.add(rel.as_posix())
+    added_path.write_text(json.dumps(sorted(added), ensure_ascii=False, indent=1), encoding="utf-8")
+    for rel in files:
+        (game / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out / rel, game / rel)
+    names = [r.as_posix() for r in files]
+    return names, [n for n in names if n in added]
+
+
+def restore_game(game: Path, backup: Path) -> tuple[list[str], list[str]]:
+    """把備份的原檔複製回遊戲資料夾。回傳 (還原的檔案, 仍留在遊戲裡的工具新增檔案)。"""
+    game, backup = Path(game), Path(backup)
+    if not backup.is_dir():
+        raise ValueError("還沒有套用過，沒有可還原的原檔。")
+    restored = []
+    for rel in _files(backup, skip=(ADDED_LIST, STASH_DIR)):
+        (game / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup / rel, game / rel)
+        restored.append(rel.as_posix())
+    added_path = backup / ADDED_LIST
+    added = json.loads(added_path.read_text(encoding="utf-8")) if added_path.exists() else []
+    return restored, [a for a in added if (game / a).exists()]
+
+
+def move_out_added(game: Path, backup: Path, names: list[str]) -> Path:
+    """把工具新增到遊戲裡的檔案移到 backup/_moved_out/<時間>/（不刪除）。"""
+    dest = Path(backup) / STASH_DIR / time.strftime("%Y%m%d-%H%M%S")
+    for n in names:
+        src = Path(game) / n
+        if src.is_file():
+            (dest / n).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dest / n))
+    return dest
+
+
+# ---- 輸出完整遊戲資料夾（原遊戲不動；成品覆蓋同名檔） ----
+
+EXCLUDE_KEY = "export_exclude"  # project.options：輸出完整遊戲時略過的路徑樣式，如 ["savedata/*", "*.sav"]
+
+
+class Cancelled(Exception):
+    pass
+
+
+def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=()) -> int:
+    """把遊戲資料夾完整複製到 dest，再以成品覆蓋同名檔，得到可直接執行的漢化版。
+
+    dest 裡既有的檔案只會被同名檔覆蓋，其他一律不動。回傳複製的位元組數。
+    step 由 Task 提供；使用者按取消時它會丟 Cancelled。
+    """
+    game, out, dest = Path(game).resolve(), Path(out), Path(dest).resolve()
+    if not game.is_dir():
+        raise ValueError(f"找不到遊戲資料夾：{game}")
+    if dest == game or game in dest.parents:
+        raise ValueError("輸出位置不能是遊戲資料夾或它裡面的資料夾。")
+    jobs = {r.as_posix(): game / r for r in _files(game) if not excluded(r.as_posix(), exclude)}
+    jobs.update({r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
+    total = sum(src.stat().st_size for src in jobs.values()) or 1
+    done = 0
+    for rel, src in sorted(jobs.items()):
+        dst = dest / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with open(src, "rb") as fi, open(dst, "wb") as fo:
+            while chunk := fi.read(4 << 20):
+                fo.write(chunk)
+                done += len(chunk)
+                step(f"複製中：{rel}", done / total)
+        shutil.copystat(src, dst)
+        step(f"複製中：{rel}", done / total)
+    return done
+
+
 # ---- 表格 ----
 
 COL_VOICE, COL_SPEAKER, COL_SOURCE, COL_TARGET, COL_STATUS = range(5)
@@ -136,8 +257,7 @@ class EntryModel(QAbstractTableModel):
         e = self.rows[index.row()]
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole):
-            return ["", e.speaker, e.source.replace("\n", NL), e.target.replace("\n", NL),
-                    STATUS_TEXT[e.status]][col]
+            return ["", e.speaker, e.source, e.target, STATUS_TEXT[e.status]][col]
         if role == Qt.DecorationRole and col == COL_VOICE and e.meta.get("voice"):
             return self.play_icon
         if role == Qt.ToolTipRole:
@@ -147,17 +267,18 @@ class EntryModel(QAbstractTableModel):
         if role == Qt.ForegroundRole and col == COL_SPEAKER:
             return QColor(theme.SAKURA)
 
-    def flags(self, index):
-        f = super().flags(index)
-        return f | Qt.ItemIsEditable if index.column() == COL_TARGET else f
-
+    # 表格本身唯讀：譯文在下方的譯文編輯框輸入（新手一眼看得到，也能選取複製原文）
     def setData(self, index, value, role=Qt.EditRole):
         if role != Qt.EditRole or index.column() != COL_TARGET:
             return False
-        e = self.rows[index.row()]
-        if not e.set_target(value.replace(NL, "\n"), settings.user_name()):
+        return self.set_target(self.rows[index.row()], value)
+
+    def set_target(self, e: Entry, target: str) -> bool:
+        if not e.set_target(target, settings.user_name()):  # 同時記下譯者與時間
             return False
-        self.dataChanged.emit(self.index(index.row(), 0), self.index(index.row(), COL_STATUS))
+        r = next((i for i, x in enumerate(self.rows) if x is e), -1)  # 不用 index()：dataclass 會比內容
+        if r >= 0:
+            self.dataChanged.emit(self.index(r, 0), self.index(r, COL_STATUS))
         self.edited.emit()
         return True
 
@@ -305,10 +426,18 @@ class Task(QThread):
     def __init__(self, fn, parent=None):
         super().__init__(parent)
         self.fn = fn
+        self.cancelled = False  # 進度框按取消時設定；下一次回報進度就中止
+
+    def step(self, stage, fraction=None):
+        if self.cancelled:
+            raise Cancelled
+        self.progress.emit(stage, fraction)
 
     def run(self):
         try:
-            self.done.emit(self.fn(lambda stage, fraction=None: self.progress.emit(stage, fraction)))
+            self.done.emit(self.fn(self.step))
+        except Cancelled:
+            self.failed.emit("")
         except Exception as err:
             self.failed.emit(f"{type(err).__name__}: {err}")
 
@@ -384,6 +513,46 @@ class OptionsDialog(QDialog):
 
 
 
+# ---- 譯文編輯框 ----
+
+class TargetEdit(QPlainTextEdit):
+    """Enter 存入並跳下一句，Shift+Enter 換行。輸入法選字中的 Enter 不會進到這裡。"""
+    commit = Signal()
+
+    def keyPressEvent(self, ev):
+        if ev.key() in (Qt.Key_Return, Qt.Key_Enter) and not ev.modifiers() & Qt.ShiftModifier:
+            self.commit.emit()
+            return
+        super().keyPressEvent(ev)
+
+
+class EditorPanel(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("page")
+        self.info = QLabel(objectName="muted")
+        self.source = QPlainTextEdit(readOnly=True, objectName="source")
+        self.source.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.source.setPlaceholderText("在上方表格選一句")
+        self.target = TargetEdit(objectName="target")
+        self.target.setPlaceholderText("在此輸入譯文…（Enter 存入並跳下一句，Shift+Enter 換行）")
+        self.next_btn = QPushButton("存入並下一句", objectName="primary", toolTip="Enter")
+        self.next_btn.clicked.connect(self.target.commit)
+        head = QHBoxLayout()
+        head.addWidget(QLabel("原文", objectName="h2"))
+        head.addWidget(self.info, 1)
+        foot = QHBoxLayout()
+        foot.addWidget(QLabel("譯文", objectName="h2"))
+        foot.addStretch()
+        foot.addWidget(self.next_btn)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 12)
+        lay.addLayout(head)
+        lay.addWidget(self.source, 2)
+        lay.addLayout(foot)
+        lay.addWidget(self.target, 3)
+
+
 # ---- 主視窗 ----
 
 class MainWindow(QMainWindow):
@@ -413,18 +582,21 @@ class MainWindow(QMainWindow):
         self.table.setSelectionBehavior(QTableView.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
-        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.ElideNone)
         self.table.verticalHeader().hide()
-        self.table.setEditTriggers(QTableView.DoubleClicked | QTableView.EditKeyPressed | QTableView.AnyKeyPressed)
+        self.table.setEditTriggers(QTableView.NoEditTriggers)
+        self.table.setVerticalScrollMode(QTableView.ScrollPerPixel)
         hh = self.table.horizontalHeader()
         # 不用 ResizeToContents：數千列時每次篩選都要量全部列，切場景會卡一秒
         for col, mode in ((COL_VOICE, QHeaderView.Fixed), (COL_SPEAKER, QHeaderView.Interactive),
                           (COL_SOURCE, QHeaderView.Stretch), (COL_TARGET, QHeaderView.Stretch),
                           (COL_STATUS, QHeaderView.Interactive)):
             hh.setSectionResizeMode(col, mode)
-        hh.resizeSection(COL_SPEAKER, 110)
         hh.resizeSection(COL_STATUS, 90)
         hh.resizeSection(COL_VOICE, 34)
+        self.editor = EditorPanel()
+        self.editing: Entry | None = None
         bar = QHBoxLayout()
         bar.addWidget(self.search, 1)
         bar.addWidget(self.status_filter)
@@ -432,7 +604,12 @@ class MainWindow(QMainWindow):
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(12, 12, 12, 0)
         ml.addLayout(bar)
-        ml.addWidget(self.table)
+        self.mid_split = QSplitter(Qt.Vertical)
+        self.mid_split.addWidget(self.table)
+        self.mid_split.addWidget(self.editor)
+        self.mid_split.setSizes([520, 260])
+        self.mid_split.setStretchFactor(0, 1)
+        ml.addWidget(self.mid_split)
 
         self.scenes = QListWidget()
         self.scenes.setItemDelegate(SceneDelegate(self.scenes))
@@ -441,8 +618,9 @@ class MainWindow(QMainWindow):
         split = QSplitter()
         for w in (self.scenes, mid, self.preview):
             split.addWidget(w)
-        split.setSizes([230, 760, 450])
+        split.setSizes([210, 640, 640])  # 預覽預設和中間一樣寬
         split.setStretchFactor(1, 1)
+        split.setStretchFactor(2, 1)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(EmptyState(self.ask_game, self.ask_project))
@@ -459,6 +637,21 @@ class MainWindow(QMainWindow):
         self.table.selectionModel().currentRowChanged.connect(self.update_preview)
         self.table.clicked.connect(lambda i: i.column() == COL_VOICE and self.play_voice(i.row()))
         self.preview.play_requested.connect(lambda: self.play_voice())
+        self.table.doubleClicked.connect(lambda _: self.editor.target.setFocus())
+        self.editor.target.commit.connect(self.commit_and_next)
+        self.editor.target.textChanged.connect(self.on_draft_changed)
+        # 只量畫面上看得到的列高：數千列全部 ResizeToContents 要好幾秒
+        self.fitted: set[int] = set()
+        self.fit_timer = QTimer(self, singleShot=True, interval=0)
+        self.fit_timer.timeout.connect(self.fit_visible_rows)
+        self.table.verticalScrollBar().valueChanged.connect(lambda _: self.fit_timer.start())
+        self.table.horizontalHeader().sectionResized.connect(lambda *_: self.refit())
+        self.model.modelReset.connect(self.refit)
+        for w in (self.table.viewport(), self.editor.source, self.editor.target):
+            w.installEventFilter(self)  # Ctrl+滾輪調字級
+        self.settings = QSettings("galtl", "gui")
+        self.text_pt = int(self.settings.value("text_pt", TEXT_PT))
+        self.apply_text_size()
         self.statusBar().showMessage("尚未開啟專案")
 
     def build_actions(self):
@@ -501,9 +694,36 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act("專案設定", "options", self.edit_options, tip="目標語言與引擎選項")
         act("重新解包", "refresh", self.reextract, tip="重新解包與抽取，保留已翻的譯文")
+        tb.addSeparator()
+        file_menu.addSeparator()
+        act("輸出完整遊戲", "apply", lambda: self.export_game(),
+            tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
+        act("套用到遊戲資料夾", "apply", self.apply_to_game, toolbar=False,
+            tip="把打包成品複製進遊戲資料夾（被覆蓋的原檔先備份）")
+        act("還原遊戲原檔", "restore", self.restore_game, toolbar=False, tip="把備份的遊戲原檔放回去")
+        act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
             "Ctrl+R", menu=edit_menu, toolbar=False)
         act("播放語音", "play", lambda: self.play_voice(), "Ctrl+P", menu=edit_menu, toolbar=False)
+
+        view = self.menuBar().addMenu("檢視")
+        for text, key, step in (("放大文字", QKeySequence.ZoomIn, 1), ("縮小文字", QKeySequence.ZoomOut, -1),
+                                ("文字還原預設大小", "Ctrl+0", 0)):
+            a = QAction(text, self, shortcut=key)
+            a.triggered.connect(lambda _=False, s=step: self.zoom_text(s))
+            view.addAction(a)
+        view.addSeparator()
+        scale_menu = view.addMenu("介面縮放（重新啟動後生效）")
+        group = QActionGroup(self)
+        current = float(QSettings("galtl", "gui").value("ui_scale", 1.0))
+        for k in UI_SCALES:
+            a = QAction(f"{k:.0%}", self, checkable=True, checked=abs(k - current) < 0.01)
+            a.triggered.connect(lambda _=False, k=k: self.set_ui_scale(k))
+            group.addAction(a)
+            scale_menu.addAction(a)
+        view.addSeparator()
+        view.addAction(self.preview.pop_act)
+        view.addAction(self.preview.fit_act)
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -548,9 +768,9 @@ class MainWindow(QMainWindow):
         if root:
             self.open_project(root)
 
-    def run_task(self, title, fn, on_done):
+    def run_task(self, title, fn, on_done, cancel_text=None, on_cancel=None):
         """背景跑 fn(step)；期間以視窗模態進度框擋住編輯（打包讀的就是這些條目）。"""
-        dlg = QProgressDialog(title, None, 0, 0, self)
+        dlg = QProgressDialog(title, cancel_text, 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
@@ -566,7 +786,10 @@ class MainWindow(QMainWindow):
         self.task = task = Task(fn, self)
         task.progress.connect(progress)
         task.done.connect(on_done)
-        task.failed.connect(lambda msg: QMessageBox.critical(self, f"{title}失敗", msg))
+        task.failed.connect(lambda msg: msg and QMessageBox.critical(self, f"{title}失敗", msg))
+        if cancel_text:
+            dlg.canceled.connect(lambda: setattr(task, "cancelled", True))
+            task.failed.connect(lambda msg: msg or (on_cancel and on_cancel()))
         task.finished.connect(dlg.close)
         task.start()
         dlg.show()
@@ -601,7 +824,9 @@ class MainWindow(QMainWindow):
         self.engine = engine.get(p.engine)(p.options)
         self.pixmaps.clear()
         self.loader.request(None, None, None, [])  # 取消上個專案排隊中的圖
+        self.editing = None
         self.model.set_entries(p.entries)
+        self.fit_speaker_column()
         self.preview.load_settings(p.root)
         self.preview.set_language(p.options.get(LANG_KEY, "zh-Hant"))
         for a in self.project_actions:
@@ -678,6 +903,9 @@ class MainWindow(QMainWindow):
         if not cur.isValid():
             return
         e = self.model.rows[cur.row()]
+        if e is not self.editing:
+            self.commit_draft()
+            self.load_editor(e)
         m = e.meta
         tb = m.get("textbox") or {}
         rect = tb.get("rect")
@@ -691,13 +919,154 @@ class MainWindow(QMainWindow):
             self.loader.request(type(self.engine), self.project.options, self.project.root / "work", want)
         get = self.pixmaps.get  # 還沒載好的先不畫，載好會再呼叫一次
         self.preview.set_scene(
-            e.source, e.target, e.speaker,
+            e.source, self.editor.target.toPlainText(), e.speaker,
             bg=get(m.get("bg")),
             sprites=[(get(sprite_name(s)), sprite_pos(s)) for s in m.get("sprites") or [] if get(sprite_name(s))],
             box_image=get(tb.get("image")),
             box_rect=QRect(*rect) if rect and len(rect) == 4 else None,
             has_voice=bool(m.get("voice")), loading=bool(missing),
             screen=m["screen"] if len(m.get("screen") or ()) == 2 else None)
+
+    # ---- 譯文編輯框 ----
+    def load_editor(self, e: Entry):
+        self.editing = e
+        ed = self.editor
+        ed.info.setText(f"{e.speaker or '旁白'}　·　{STATUS_TEXT[e.status]}　·　{e.id}")
+        ed.source.setPlainText(e.source)
+        ed.target.blockSignals(True)
+        ed.target.setPlainText(e.target)
+        ed.target.blockSignals(False)
+        ed.target.document().setModified(False)
+
+    def commit_draft(self) -> bool:
+        """把編輯框內容寫回目前這句；換句、存檔、打包、關窗前都會呼叫，打到一半的字不會丟。"""
+        doc = self.editor.target.document()
+        if self.editing is None or not doc.isModified():  # 沒打字就不寫回，免得蓋掉 CSV 匯入等外部修改
+            return False
+        doc.setModified(False)
+        return self.model.set_target(self.editing, self.editor.target.toPlainText())
+
+    def commit_and_next(self):
+        self.commit_draft()
+        r = self.table.currentIndex().row()
+        if r + 1 < self.model.rowCount():
+            self.table.selectRow(r + 1)
+            self.table.scrollTo(self.model.index(r + 1, 0))
+        self.editor.target.setFocus()
+
+    def on_draft_changed(self):
+        self.preview.target = self.editor.target.toPlainText()  # 邊打邊看超不超框
+        self.preview.refresh()
+
+    def copy_source(self):
+        if self.editor.source.textCursor().hasSelection() or self.editor.target.hasFocus():
+            (self.editor.target if self.editor.target.hasFocus() else self.editor.source).copy()
+            return
+        rows = self.selected_rows()
+        QApplication.clipboard().setText("\n".join(self.model.rows[r].source for r in rows))
+
+    # ---- 字級與列高 ----
+    def apply_text_size(self):
+        pt = self.text_pt
+        css = f"font-size: {pt}pt;"  # 用 QSS：全域樣式表在時 setFont 會被蓋掉
+        for w in (self.table, self.editor.source, self.editor.target):
+            w.setStyleSheet(css)
+        self.fit_speaker_column()
+        self.refit()
+
+    def zoom_text(self, step: int):
+        self.text_pt = TEXT_PT if step == 0 else max(8, min(36, self.text_pt + step))
+        self.settings.setValue("text_pt", self.text_pt)
+        self.apply_text_size()
+        self.statusBar().showMessage(f"文字大小 {self.text_pt} pt（Ctrl+滾輪或 Ctrl +/- 調整，Ctrl+0 還原）", 3000)
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier:
+            self.zoom_text(1 if ev.angleDelta().y() > 0 else -1)
+            return True
+        return super().eventFilter(obj, ev)
+
+    def fit_speaker_column(self):
+        """說話人欄依最長名字決定寬度，上限 8 個字寬。"""
+        f = QFont(self.table.font())
+        f.setPointSize(self.text_pt)  # 表格字級由 QSS 設定，font() 拿不到，自己算
+        em = QFontMetrics(f).horizontalAdvance("漢")
+        widest = max((len(e.speaker) for e in (self.project.entries if self.project else [])), default=2)
+        self.table.horizontalHeader().resizeSection(COL_SPEAKER, min(max(widest, 2), 8) * em + 24)
+
+    def refit(self):
+        self.fitted.clear()
+        self.fit_timer.start()
+
+    def fit_visible_rows(self):
+        t = self.table
+        first = t.rowAt(0)
+        if first < 0:
+            return
+        bottom, r, y = t.viewport().height() + 200, first, t.rowViewportPosition(first)
+        while r < self.model.rowCount() and y < bottom:
+            if r not in self.fitted:
+                t.resizeRowToContents(r)
+                self.fitted.add(r)
+            y += t.rowHeight(r)
+            r += 1
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if hasattr(self, "fit_timer"):
+            self.refit()
+
+    def set_ui_scale(self, k: float):
+        QSettings("galtl", "gui").setValue("ui_scale", k)
+        QMessageBox.information(self, "介面縮放", f"已設為 {k:.0%}，重新啟動程式後生效。")
+
+    # ---- 套用到遊戲 ----
+    def game_backup(self) -> Path:
+        return self.project.root / BACKUP_DIR
+
+    def apply_to_game(self):
+        p = self.project
+        out = p.root / "out"
+        try:
+            extras = engine.get(p.engine).out_extras
+            files = [f.as_posix() for f in game_outputs(out, extras)]
+            if not files:
+                raise ValueError("還沒有打包成品，請先按「打包輸出」。")
+            ok = QMessageBox.question(
+                self, "套用到遊戲資料夾",
+                f"要把 {len(files)} 個檔案複製到：\n{p.game_dir}\n\n"
+                f"會被覆蓋的遊戲原檔會先備份到：\n{self.game_backup()}\n之後可用「還原遊戲原檔」放回去。\n\n"
+                + "\n".join(files[:15]) + ("\n…" if len(files) > 15 else ""))
+            if ok != QMessageBox.Yes:
+                return None
+            copied, added = apply_to_game(out, Path(p.game_dir), self.game_backup(), extras)
+        except (OSError, ValueError) as err:
+            QMessageBox.critical(self, "套用失敗", f"{err}\n遊戲資料夾裡已覆蓋的檔案，原檔都在 {self.game_backup()}。")
+            return None
+        self.statusBar().showMessage(f"已套用 {len(copied)} 個檔案到遊戲資料夾", 6000)
+        QMessageBox.information(self, "已套用到遊戲", f"已複製 {len(copied)} 個檔案，可以開遊戲確認了。"
+                                + (f"\n其中 {len(added)} 個是新增的檔案。" if added else ""))
+        return copied
+
+    def restore_game(self):
+        p = self.project
+        if QMessageBox.question(self, "還原遊戲原檔",
+                                f"要把備份的原檔複製回：\n{p.game_dir}\n嗎？") != QMessageBox.Yes:
+            return None
+        try:
+            restored, added = restore_game(Path(p.game_dir), self.game_backup())
+        except (OSError, ValueError) as err:
+            QMessageBox.critical(self, "還原失敗", str(err))
+            return None
+        msg = f"已還原 {len(restored)} 個原檔。"
+        if added and QMessageBox.question(
+                self, "工具新增的檔案",
+                msg + f"\n\n以下 {len(added)} 個檔案是套用時新增的，遊戲原本沒有：\n" + "\n".join(added[:15])
+                + f"\n\n要把它們移到 {self.game_backup() / STASH_DIR}（不會刪除）嗎？") == QMessageBox.Yes:
+            dest = move_out_added(Path(p.game_dir), self.game_backup(), added)
+            msg += f"\n新增的檔案已移到 {dest}。"
+        self.statusBar().showMessage(msg.replace("\n", " "), 8000)
+        return restored
 
     def play_voice(self, row=None):
         row = self.table.currentIndex().row() if row is None else row
@@ -730,12 +1099,15 @@ class MainWindow(QMainWindow):
             self.save_timer.start()
 
     def on_edited(self):
+        if self.editing is not None and not self.editor.target.document().isModified():
+            self.load_editor(self.editing)  # 表格或匯入改了這句：編輯框跟著更新
         self.mark_dirty()
         self.update_preview()
         self.refresh_scenes()
 
     def save(self):
         self.save_timer.stop()
+        self.commit_draft()
         if self.project and self.isWindowModified():
             try:
                 self.project.save()
@@ -807,11 +1179,56 @@ class MainWindow(QMainWindow):
 
     def show_build_result(self, result):
         out, problems = result
-        if problems:
-            QMessageBox.warning(self, "打包完成，但校驗有問題",
-                                f"成品：{out}\n\n" + "\n".join(problems[:50]))
-        else:
-            QMessageBox.information(self, "打包完成", f"校驗通過。\n成品：{out}")
+        box = QMessageBox(QMessageBox.Warning if problems else QMessageBox.Information,
+                          "打包完成，但校驗有問題" if problems else "打包完成",
+                          (f"成品：{out}\n\n" + "\n".join(problems[:50])) if problems
+                          else f"校驗通過。\n成品：{out}\n\n按「套用到遊戲資料夾」會先備份遊戲原檔再複製成品。", parent=self)
+        export_btn = box.addButton("輸出完整遊戲…", QMessageBox.AcceptRole)
+        apply_btn = box.addButton("套用到遊戲資料夾", QMessageBox.ActionRole)
+        box.addButton("只要補丁檔", QMessageBox.RejectRole)
+        box.setDefaultButton(export_btn)
+        box.exec()
+        if box.clickedButton() is export_btn:
+            self.export_game()
+        elif box.clickedButton() is apply_btn:
+            self.apply_to_game()
+
+    def export_game(self, dest=None):
+        """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。"""
+        p = self.project
+        cls = engine.get(p.engine)
+        exclude = list(p.options.get(EXCLUDE_KEY, cls.export_exclude))
+        if dest is None:
+            dest = QFileDialog.getExistingDirectory(self, "選擇輸出位置（建議空資料夾）")
+            if not dest:
+                return None
+        dest = Path(dest)
+        if not (p.root / "out").is_dir():
+            QMessageBox.warning(self, "輸出完整遊戲", "還沒有打包成品，請先按「打包輸出」。")
+            return None
+        if dest.is_dir() and any(dest.iterdir()) and QMessageBox.question(
+                self, "輸出位置不是空的",
+                f"{dest}\n裡面已經有檔案。同名檔案會被覆蓋，其他檔案保留不動（不會刪除任何檔案）。\n\n"
+                "建議改選一個空資料夾。仍要輸出到這裡嗎？") != QMessageBox.Yes:
+            return None
+
+        def done(nbytes):
+            box = QMessageBox(QMessageBox.Information, "輸出完成",
+                              f"已輸出可直接執行的遊戲（{nbytes / 2**20:,.0f} MB）到：\n{dest}"
+                              + (f"\n\n略過：{', '.join(exclude)}（專案設定 {EXCLUDE_KEY}）" if exclude else ""),
+                              parent=self)
+            open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
+            box.addButton("關閉", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is open_btn:
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
+
+        return self.run_task(
+            "輸出完整遊戲",
+            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras), done,
+            cancel_text="取消",
+            on_cancel=lambda: QMessageBox.information(
+                self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))
 
     def closeEvent(self, ev):
         if self.task and self.task.isRunning():

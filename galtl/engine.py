@@ -38,6 +38,11 @@ from .project import Entry
 class Engine(ABC):
     name: str = ""          # 唯一識別，例如 "kirikiri"、"bgi"
     title: str = ""         # 顯示名稱，例如 "KiriKiri2 / KAG"
+    # repack 輸出裡「不是遊戲檔」的路徑樣式（fnmatch，相對 out/），例如借字表、說明檔；
+    # GUI「輸出完整遊戲／套用到遊戲資料夾」不會把它們放進遊戲。
+    out_extras: tuple[str, ...] = ()
+    # 「輸出完整遊戲」預設略過的遊戲資料夾路徑樣式（例如存檔資料夾）；專案設定 export_exclude 可覆寫。
+    export_exclude: tuple[str, ...] = ()
 
     def __init__(self, options: dict[str, Any] | None = None, progress: Progress | None = None):
         self.options = options or {}
