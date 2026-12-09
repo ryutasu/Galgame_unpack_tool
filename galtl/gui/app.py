@@ -835,7 +835,8 @@ class MainWindow(QMainWindow):
         """背景跑 fn(step)；期間以視窗模態進度框擋住編輯（打包讀的就是這些條目）。
 
         進度框可被 Esc 關掉，所以同時也停用專案操作，避免兩個工作同時清 work/、out/。"""
-        if self.task and self.task.isRunning():
+        # finished 訊號（重新啟用按鈕）比執行緒真正結束早一點點：等一下，免得剛啟用的按鈕按了沒反應
+        if self.task and self.task.isRunning() and not self.task.wait(500):
             self.statusBar().showMessage("還有工作在背景進行，請等它完成", 4000)
             return None
         dlg = QProgressDialog(title, cancel_text, 0, 0, self)
