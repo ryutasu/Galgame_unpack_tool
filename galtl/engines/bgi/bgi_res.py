@@ -19,6 +19,7 @@ CompressedBG___（只支援 version 1；version 2 是 DCT，未實作）
 """
 import struct
 import zlib
+from itertools import accumulate
 
 DSC_MAGIC = b"DSC FORMAT 1.00\x00"
 CBG_MAGIC = b"CompressedBG___\x00"
@@ -153,37 +154,66 @@ def cbg_decode(data):
         freq.append(v)
     nodes = cbg_tree(freq)
     root = len(nodes) - 1
-    bits = _bits(data, 0x30 + enc_len)
-    inter = bytearray()
-    try:
-        for _ in range(inter_len):
-            n = root
-            while n >= 256:
-                n = nodes[n][3] if next(bits) else nodes[n][2]
-            inter.append(n)
-    except StopIteration:
-        raise ResError("CompressedBG 位元流不足") from None
+    # 以「(目前節點, 下一個位元組)」為鍵記住走完 8 bit 的結果，避免逐 bit 呼叫
+    memo, parts, node = {}, [], root
+    add = parts.append
+    for byte in data[0x30 + enc_len:]:  # 位元流到檔尾為止，多解的部分最後截掉
+        k = node << 8 | byte
+        try:
+            syms, node = memo[k]
+        except KeyError:
+            syms, n = bytearray(), node
+            for sh in range(7, -1, -1):
+                n = nodes[n][3] if (byte >> sh) & 1 else nodes[n][2]
+                if n < 256:
+                    syms.append(n)
+                    n = root
+            syms = bytes(syms)
+            memo[k] = syms, n
+            node = n
+        add(syms)
+    inter = b"".join(parts)
+    if len(inter) < inter_len:
+        raise ResError("CompressedBG 位元流不足")
+    inter = inter[:inter_len]
     # 零值游程：交替「複製 n 個 / 補 n 個 0」，從複製開始
     px = bpp // 8
     size = w * h * px
-    out, p, zero = bytearray(), 0, False
-    while len(out) < size and p < len(inter):
-        n, p = _varint(inter, p)
+    chunks, p, have, zero, end = [], 0, 0, False, len(inter)
+    while have < size and p < end:
+        n = shift = 0
+        while True:
+            b = inter[p]
+            p += 1
+            n |= (b & 0x7F) << shift
+            shift += 7
+            if not b & 0x80:
+                break
         if zero:
-            out += bytes(n)
+            chunks.append(bytes(n))
         else:
-            out += inter[p:p + n]
+            chunks.append(inter[p:p + n])
             p += n
+        have += n
         zero = not zero
-    out = out[:size].ljust(size, b"\x00")
-    # 左/上平均預測
+    out = bytearray(b"".join(chunks)[:size].ljust(size, b"\x00"))
+    # 左/上平均預測：每列每個色版各自是一條遞推，用 accumulate 在 C 層跑
     stride = w * px
+    prev = None
     for y in range(h):
-        for i in range(y * stride, (y + 1) * stride):
-            left = out[i - px] if i - y * stride >= px else None
-            up = out[i - stride] if y else None
-            avg = (left + up) // 2 if left is not None and up is not None else (left or up or 0)
-            out[i] = (out[i] + avg) & 0xFF
+        row = out[y * stride:(y + 1) * stride]
+        for c in range(px):
+            res = row[c::px]
+            if prev is None:
+                row[c::px] = bytes(accumulate(res, lambda l, r: (l + r) & 0xFF))
+            else:
+                up = prev[c::px]
+                first = (res[0] + up[0]) & 0xFF
+                row[c::px] = bytes(accumulate(zip(res[1:], up[1:]),
+                                              lambda l, ru: (ru[0] + ((l + ru[1]) >> 1)) & 0xFF,
+                                              initial=first))
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
     return w, h, bpp, bytes(out)
 
 
@@ -214,7 +244,7 @@ def png(w, h, bpp, pixels):
     def chunk(tag, body):
         return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, color, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+            + chunk(b"IDAT", zlib.compress(bytes(rows), 1)) + chunk(b"IEND", b""))
 
 
 # ---------------------------------------------------------------- 總入口

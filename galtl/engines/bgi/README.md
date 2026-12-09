@@ -245,7 +245,7 @@ _unpacked/
   `options.repack = "arc"` 时重建整个 `.arc`（未改的条目按原字节保留，改过的脚本以不压缩形式写入）。
 - `bgi_res.py`：`DSC FORMAT 1.00` 解压（`.arc` 里压缩的脚本 `unpack` 会自动解开）、
   `CompressedBG___` v1 与无标头 BGI 位图转 PNG、`bw  ` 语音剥头成 OGG。CompressedBG v2（DCT）未支持。
-  纯 Python，1280×720 的 CBG 约需数秒，`resource()` 转好会缓存在 `work_dir/res/`。
+  纯 Python，800×600×32 的 CBG 约 0.5 秒，`resource()` 转好会缓存在 `work_dir/res/`。
 
 ### 预览（`Entry.meta` 的 voice / bg / sprites）
 
@@ -255,8 +255,20 @@ _unpacked/
 {"preview": {"voice": ["PlayVoice"], "bg": ["BgLoad"], "sprite": ["CgLoad"], "sprite_clear": ["CgClear"]}}
 ```
 
-指令名是脚本里被引用的函式名字串，参数取它前一个字串引用；每句台词记下当时的语音、背景、立绘（由后往前）。
-指令名可以从 `bgi_bcs.py` 产出的 `<脚本>.txt` 引用序列里找。
+`["指令", n]` 表示参数取指令前第 n 个字串引用（空字串也算一个位置），只写指令名等于 n=1；每句台词在
+`message` 处记下当时的语音、背景、立绘（由后往前）。指令名可以从 `bgi_bcs.py` 产出的 `<脚本>.txt` 引用序列里找。
+
+立绘档名通常由多个参数拼成，用 `preview.stand` 描述（规则来自游戏 `avgsystem` 脚本里该函式的字节码，
+放課後催眠倶樂部的设定见 `config_houkago.json`）：
+
+| 键 | 意思 |
+|---|---|
+| `cmd` / `args` | 指令名、它前面属于它的字串参数个数 |
+| `key` | 角色参数的位置 |
+| `name` | 档名样板，`{n}` 为第 n 个参数 |
+| `map` / `default` | 参数值替换（如 远近 中→0）、空白时的预设 |
+| `keep` | 空白时沿用该角色上一次的值（退场后也保留） |
+| `exit_if_empty` / `clear_if_empty` | 该参数空白＝角色退场／全部退场 |
 
 ### 中文显示
 
@@ -274,7 +286,7 @@ GBK 改 exe 的做法每作要逆向，不列为主线。
 | 往返 | 不改译文时 40 个脚本逐字节一致，`verify` 无问题（修正了空字串引用，见下） |
 | 图片 | CompressedBG v1 全部可解（背景 800×600、立绘 651×610 等），sysgrp 为 DSC 包的原始位图 |
 | 语音 | `bw  ` 剥头后为结构完整的 Ogg Vorbis |
-| 预览 | `config_houkago.json` 的 `preview`：台词 6,327 条 bg 填充 100%、voice 34%（有配音的句子全数对上）；立绘未填 |
+| 预览 | `config_houkago.json` 的 `preview`：台词 6,327 条 bg 填充 100%、voice 34%（有配音的句子全数对上）、立绘 30%（2,728 个立绘引用 100% 对得到档案） |
 
 修正：`message(语音, 名字, 正文)` 的语音与名字常是**空字串**，也被 `0x03` 引用。旧版回写会挪动它们的偏移，
 现在 `parse` 另给 `erefs`，`inject` 一并改写。

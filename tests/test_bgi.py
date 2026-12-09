@@ -379,3 +379,34 @@ def test_real_game_roundtrip(tmp_path):
         if arc.stat().st_size < 4 << 20:
             data = arc.read_bytes()
             assert bgi_arc.write(bgi_arc.read(data), v1=data.startswith(bgi_arc.V1[0])) == data
+
+
+def test_stand_rules():
+    from galtl.engines.bgi.engine import _stand
+    cfg = {"cmd": "stand", "args": 8, "key": 0, "name": "{0}{1}_{4}{2}{3}_{5}_{7}",
+           "exit_if_empty": 1, "clear_if_empty": 0, "map": {"7": {"中": "0", "遠": "1"}},
+           "default": {"4": "0", "5": "0", "7": "0"}, "keep": [5, 7]}
+    chars, mem = {}, {}
+    assert _stand(cfg, ["YZ", "0", "2", "0", "1", "1", "center", "遠"], chars, mem) == ["YZ0_120_1_1"]
+    # 差分1 空白→預設 0；差分2、遠近空白→沿用
+    assert _stand(cfg, ["YZ", "1", "3", "3", "", "", "", ""], chars, mem) == ["YZ1_033_1_1"]
+    assert _stand(cfg, ["MN", "0", "0", "1", "", "", "left", "中"], chars, mem) == ["YZ1_033_1_1", "MN0_001_0_0"]
+    assert _stand(cfg, ["YZ", "", "", "", "", "", "", ""], chars, mem) == ["MN0_001_0_0"]  # 退場
+    assert _stand(cfg, ["YZ", "0", "0", "0", "", "", "", ""], chars, mem)[-1] == "YZ0_000_1_1"  # 退場後仍沿用
+    assert _stand(cfg, [""] * 8, chars, mem) == []  # 全部退場
+
+
+def test_stand_in_extract(tmp_path):
+    seq = ["YZ", "0", "2", "0", "", "", "center", "中", "stand", "", "", "こんにちは。", "message",
+           "", "", "", "", "", "", "", "", "stand", "", "", "静かな夜。", "message"]
+    game, work = tmp_path / "game", tmp_path / "work"
+    game.mkdir(), work.mkdir()
+    (game / "data01.arc").write_bytes(bgi_arc.write([("s1", bcs_of(seq))]))
+    cfg = {"preview": {"stand": {"cmd": "stand", "args": 8, "name": "{0}{1}_{4}{2}{3}_{5}_{7}",
+                                 "exit_if_empty": 1, "clear_if_empty": 0, "map": {"7": {"中": "0"}},
+                                 "default": {"4": "0", "5": "0", "7": "0"}}}}
+    eng = BgiEngine(cfg)
+    eng.unpack(game, work)
+    by = {e.source: e for e in eng.extract(work)}
+    assert by["こんにちは。"].meta["sprites"] == ["YZ0_020_0_0"]
+    assert "sprites" not in by["静かな夜。"].meta
