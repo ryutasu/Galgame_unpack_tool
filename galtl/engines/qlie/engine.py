@@ -197,7 +197,8 @@ class QlieEngine(Engine):
         prefixes = tuple(p.lower() for p in self.options.get("scripts", ["senario\\", "scenario\\"]))
         orig = work_dir / "orig"
         shutil.rmtree(orig, ignore_errors=True)
-        self.__dict__.pop("_packs", None)
+        for old in self.__dict__.pop("_packs", {}).values():
+            old.close()
         self.__dict__.pop("_keys", None)
         packs, scripts, index = [], {}, {}
         files = sorted(game_dir.glob("GameData/*.pack"))
@@ -346,7 +347,7 @@ class QlieEngine(Engine):
                 q = qpack.Pack(out, *self._keys)
                 if any(q.read(e) != repl[e.name] for e in q.entries if e.name in repl):
                     problems.append(f"GameData/{pack_name}：重新加密寫入的腳本讀回不一致")
-                q.data.release()
+                q.close()
         miss = work_dir / "missing.json"
         if miss.exists():
             for eid, chars in json.loads(miss.read_text(encoding="utf-8")).items():

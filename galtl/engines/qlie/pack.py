@@ -219,7 +219,8 @@ class Pack:
     def __init__(self, path: Path, key_file: bytes | None = None, game_key: bytes | None = None):
         self.path = Path(path)
         with open(self.path, "rb") as f:  # 大包（200 MB）用 mmap，只讀到的部分才進記憶體
-            self.data = memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ))
+            self._mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        self.data = memoryview(self._mm)
         tail = bytes(self.data[-0x1C:])
         if tail[:11] != b"FilePackVer" or tail[12:13] != b".":
             raise ValueError(f"{self.path.name} 不是 QLIE 封包")
@@ -248,6 +249,11 @@ class Pack:
             if kf is not None and "pack_keyfile" in e.name and kf is key_file:
                 kf = self.read(e)
         self.index_end = pos
+
+    def close(self) -> None:
+        """釋放 mmap（Windows 上沒關就不能刪/覆寫該檔）。"""
+        self.data.release()
+        self._mm.close()
 
     def raw(self, e: PackEntry) -> bytes:
         return bytes(self.data[e.offset:e.offset + e.size])
