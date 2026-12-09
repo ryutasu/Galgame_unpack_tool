@@ -8,6 +8,8 @@ repack 把 patch/ 打成 out_dir/patch.xp3（遊戲已有 patch.xp3 時用 patch
 
 options：
     archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）
+    font_name  有值時 repack 在 patch 內放入改好字型的設定：.tjs 的 userFace = "…" 與 .ks 的 [font/deffont face=…]
+               （文字替換，只認字面值，不執行 TJS）；找不到 userFace 時 verify 會回報
     kag        覆蓋 ks.DEFAULT_RULES 的鍵：語音/背景/立繪/文字框標籤與說話人樣式（各作巨集不同）
 
 預覽：extract 在 Entry.meta 填 voice/bg/sprites/textbox，resource() 按需從原封包取檔
@@ -31,6 +33,9 @@ from . import ks, tlg, xp3
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tlg')
 AUDIO_EXT = ('.ogg', '.wav')
 
+_USERFACE = re.compile(r'(\buserFace\s*=\s*)(["\'])(.*?)\2')
+_FONTTAG = re.compile(r'(?:\[|^\s*@)(?:font|deffont)\b[^\]\n]*', re.M)
+_FACE = re.compile(r'\bface\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s\]]+)')
 PATCH_RE = re.compile(r'^patch(\d*)\.xp3$', re.I)
 
 
@@ -161,7 +166,9 @@ class KiriKiriEngine(Engine):
     def repack(self, work_dir, out_dir):
         work_dir, out_dir = Path(work_dir), Path(out_dir)
         patch = work_dir / 'patch'
-        if not patch.is_dir() or not any(patch.iterdir()):
+        files = {p.name: p.read_bytes() for p in patch.iterdir()} if patch.is_dir() else {}
+        files.update(self._font_files(work_dir, files))
+        if not files:
             raise ValueError('沒有任何譯文，先 inject')
         game_dir = Path(self._state(work_dir)['game_dir'])
         nums = [int(m.group(1) or 1) for p in game_dir.glob('*.xp3') if (m := PATCH_RE.match(p.name))]
@@ -170,8 +177,29 @@ class KiriKiriEngine(Engine):
         self.report('封包 ' + name, None)
         # 原封包有加密濾鏡時，patch 也用同一濾鏡加密（tpm 對 patch 一樣會解）
         filt = next((a['filter'] for a in self._state(work_dir)['archives'] if a.get('filter')), None)
-        xp3.pack_dir(str(patch), str(out_dir / name), filt=filt)
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, data in files.items():
+                (Path(tmp) / n).write_bytes(data)
+            xp3.pack_dir(tmp, str(out_dir / name), filt=filt)
         self.report('封包 ' + name, 1.0)
+
+    def _font_files(self, work_dir, patched):
+        """options.font_name → {patch 內檔名: 改好字型的內容}。已有譯文版本的 .ks 以譯文版本為底。"""
+        font = self.options.get('font_name')
+        if not font:
+            return {}
+        out = {}
+        srcs = [(p, 'tjs') for p in sorted((work_dir / 'tjs').rglob('*.tjs'))] + \
+               [(p, 'ks') for p in sorted((work_dir / 'orig').rglob('*.ks'))]
+        for path, kind in srcs:
+            base = path.name
+            text, _ = ks.decode(patched.get(base) or path.read_bytes())
+            new = (_USERFACE if kind == 'tjs' else _FONTTAG).sub(
+                (lambda m: m.group(1) + m.group(2) + font + m.group(2)) if kind == 'tjs'
+                else (lambda m: _FACE.sub('face="%s"' % font.replace('"', ''), m.group(0))), text)
+            if new != text:
+                out[base] = ks.encode(new, 'utf-16-le-bom')
+        return out
 
     def verify(self, work_dir):
         """不改譯文時：每個封包原樣重封與原檔逐位元組一致；每個腳本回寫後與原檔一致。"""
@@ -195,6 +223,10 @@ class KiriKiriEngine(Engine):
             text, enc = ks.decode(raw)
             if ks.encode(text, enc) != raw:
                 problems.append(f'{name}：解碼再編碼與原檔不一致')
+        if self.options.get('font_name'):
+            tjs = [ks.decode(p.read_bytes())[0] for p in (work_dir / 'tjs').rglob('*.tjs')]
+            if not any(_USERFACE.search(t) for t in tjs):
+                problems.append('font_name：在 .tjs 裡找不到 userFace = "…" 的字面設定，字型不會被替換')
         return problems
 
     def resource(self, work_dir, name):
