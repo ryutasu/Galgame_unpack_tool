@@ -4,7 +4,6 @@ GUI 只透過 galtl.engine 的 Engine 介面與引擎溝通，不含任何引擎
 專案資料夾除了 galtl.project 格式（project.json、text/、.backup/）外，GUI 另用：
     work/          引擎的 work_dir（unpack 產物，inject 寫回處）
     out/           引擎的 out_dir（repack 成品，每次打包清空重建）
-    game_backup/   「套用到遊戲資料夾」時被覆蓋的遊戲原檔（只備份第一次，供還原）
     preview.json   畫面預覽設定
 使用者層級的設定（介面縮放、表格字級）存在 QSettings("galtl", "gui")。
 """
@@ -42,7 +41,6 @@ from .preview import PreviewPanel
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
 TEXT_PT = 12          # 表格與編輯框預設字級（pt；Qt 會再乘上系統 DPI 縮放，1080p/4K 都清楚）
 UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
-BACKUP_DIR = "game_backup"
 AUTOSAVE_MS = 3000
 PREFETCH = 5  # 預覽圖預載往後幾句
 PIXMAP_CACHE = 120  # 記憶體裡最多留幾張解碼好的預覽圖（800×600 約 2 MB 一張）
@@ -123,10 +121,7 @@ def preset_matches(label: str, data: dict, game: Path) -> bool:
     return any(k and k.casefold() in path for k in keys)
 
 
-# ---- 套用到遊戲資料夾／還原（只複製與備份，絕不刪除） ----
-
-ADDED_LIST = "_added.json"  # 套用時遊戲裡原本沒有、由本工具新增的檔案
-STASH_DIR = "_moved_out"    # 使用者同意後，把工具新增的檔案從遊戲資料夾移到這裡（不刪除）
+# ---- 成品與輸出（原遊戲資料夾一律不動） ----
 
 
 def _files(root: Path, skip=()) -> list[Path]:
@@ -141,63 +136,6 @@ def excluded(rel: str, patterns) -> bool:
 def game_outputs(out: Path, extras=()) -> list[Path]:
     """成品資料夾裡要放進遊戲的檔案（去掉引擎標示的 out_extras，如借字表）。"""
     return [r for r in (_files(out) if out.is_dir() else []) if not excluded(r.as_posix(), extras)]
-
-
-def apply_to_game(out: Path, game: Path, backup: Path, extras=()) -> tuple[list[str], list[str]]:
-    """把成品複製進遊戲資料夾。會被覆蓋的原檔先備份到 backup（只在第一次備份，之後保留最初的原檔）。
-
-    回傳 (複製的檔案, 其中遊戲原本沒有的檔案)。先全部備份完才開始覆蓋。
-    """
-    out, game, backup = Path(out), Path(game), Path(backup)
-    files = game_outputs(out, extras)
-    if not files:
-        raise ValueError("成品資料夾是空的，請先打包。")
-    if not game.is_dir():
-        raise ValueError(f"找不到遊戲資料夾：{game}")
-    backup.mkdir(parents=True, exist_ok=True)
-    added_path = backup / ADDED_LIST
-    added = set(json.loads(added_path.read_text(encoding="utf-8"))) if added_path.exists() else set()
-    for rel in files:
-        dst, bak = game / rel, backup / rel
-        if rel.as_posix() in added or bak.exists():
-            continue
-        if dst.exists():
-            bak.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(dst, bak)
-        else:
-            added.add(rel.as_posix())
-    added_path.write_text(json.dumps(sorted(added), ensure_ascii=False, indent=1), encoding="utf-8")
-    for rel in files:
-        (game / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(out / rel, game / rel)
-    names = [r.as_posix() for r in files]
-    return names, [n for n in names if n in added]
-
-
-def restore_game(game: Path, backup: Path) -> tuple[list[str], list[str]]:
-    """把備份的原檔複製回遊戲資料夾。回傳 (還原的檔案, 仍留在遊戲裡的工具新增檔案)。"""
-    game, backup = Path(game), Path(backup)
-    if not backup.is_dir():
-        raise ValueError("還沒有套用過，沒有可還原的原檔。")
-    restored = []
-    for rel in _files(backup, skip=(ADDED_LIST, STASH_DIR)):
-        (game / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(backup / rel, game / rel)
-        restored.append(rel.as_posix())
-    added_path = backup / ADDED_LIST
-    added = json.loads(added_path.read_text(encoding="utf-8")) if added_path.exists() else []
-    return restored, [a for a in added if (game / a).exists()]
-
-
-def move_out_added(game: Path, backup: Path, names: list[str]) -> Path:
-    """把工具新增到遊戲裡的檔案移到 backup/_moved_out/<時間>/（不刪除）。"""
-    dest = Path(backup) / STASH_DIR / time.strftime("%Y%m%d-%H%M%S")
-    for n in names:
-        src = Path(game) / n
-        if src.is_file():
-            (dest / n).parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dest / n))
-    return dest
 
 
 # ---- 輸出完整遊戲資料夾（原遊戲不動；成品覆蓋同名檔） ----
@@ -787,9 +725,6 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act("輸出完整遊戲", "apply", lambda: self.export_game(),
             tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
-        act("套用到遊戲資料夾", "apply", self.apply_to_game, toolbar=False,
-            tip="把打包成品複製進遊戲資料夾（被覆蓋的原檔先備份）")
-        act("還原遊戲原檔", "restore", self.restore_game, toolbar=False, tip="把備份的遊戲原檔放回去")
         act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
             "Ctrl+R", menu=edit_menu, toolbar=False)
@@ -1213,54 +1148,6 @@ class MainWindow(QMainWindow):
         QSettings("galtl", "gui").setValue("ui_scale", k)
         QMessageBox.information(self, "介面縮放", f"已設為 {k:.0%}，重新啟動程式後生效。")
 
-    # ---- 套用到遊戲 ----
-    def game_backup(self) -> Path:
-        return self.project.root / BACKUP_DIR
-
-    def apply_to_game(self):
-        p = self.project
-        out = p.root / "out"
-        try:
-            extras = engine.get(p.engine).out_extras
-            files = [f.as_posix() for f in game_outputs(out, extras)]
-            if not files:
-                raise ValueError("還沒有打包成品，請先按「打包輸出」。")
-            ok = QMessageBox.question(
-                self, "套用到遊戲資料夾",
-                f"要把 {len(files)} 個檔案複製到：\n{p.game_dir}\n\n"
-                f"會被覆蓋的遊戲原檔會先備份到：\n{self.game_backup()}\n之後可用「還原遊戲原檔」放回去。\n\n"
-                + "\n".join(files[:15]) + ("\n…" if len(files) > 15 else ""))
-            if ok != QMessageBox.Yes:
-                return None
-            copied, added = apply_to_game(out, Path(p.game_dir), self.game_backup(), extras)
-        except (OSError, ValueError) as err:
-            QMessageBox.critical(self, "套用失敗", f"{err}\n遊戲資料夾裡已覆蓋的檔案，原檔都在 {self.game_backup()}。")
-            return None
-        self.statusBar().showMessage(f"已套用 {len(copied)} 個檔案到遊戲資料夾", 6000)
-        QMessageBox.information(self, "已套用到遊戲", f"已複製 {len(copied)} 個檔案，可以開遊戲確認了。"
-                                + (f"\n其中 {len(added)} 個是新增的檔案。" if added else ""))
-        return copied
-
-    def restore_game(self):
-        p = self.project
-        if QMessageBox.question(self, "還原遊戲原檔",
-                                f"要把備份的原檔複製回：\n{p.game_dir}\n嗎？") != QMessageBox.Yes:
-            return None
-        try:
-            restored, added = restore_game(Path(p.game_dir), self.game_backup())
-        except (OSError, ValueError) as err:
-            QMessageBox.critical(self, "還原失敗", str(err))
-            return None
-        msg = f"已還原 {len(restored)} 個原檔。"
-        if added and QMessageBox.question(
-                self, "工具新增的檔案",
-                msg + f"\n\n以下 {len(added)} 個檔案是套用時新增的，遊戲原本沒有：\n" + "\n".join(added[:15])
-                + f"\n\n要把它們移到 {self.game_backup() / STASH_DIR}（不會刪除）嗎？") == QMessageBox.Yes:
-            dest = move_out_added(Path(p.game_dir), self.game_backup(), added)
-            msg += f"\n新增的檔案已移到 {dest}。"
-        self.statusBar().showMessage(msg.replace("\n", " "), 8000)
-        return restored
-
     def play_voice(self, row=None):
         row = self.table.currentIndex().row() if row is None else row
         if not 0 <= row < len(self.model.rows):
@@ -1375,12 +1262,11 @@ class MainWindow(QMainWindow):
         box = QMessageBox(QMessageBox.Warning if problems else QMessageBox.Information,
                           "打包完成，但校驗有問題" if problems else "打包完成",
                           (f"成品：{out}\n\n" + "\n".join(problems[:50])) if problems
-                          else f"校驗通過。\n成品：{out}\n\n按「套用到遊戲資料夾」會先備份遊戲原檔再複製成品。", parent=self)
+                          else f"校驗通過。\n成品：{out}\n\n按「輸出完整遊戲」可另存一份可直接執行的漢化版（原遊戲不動）。", parent=self)
         font_btn = box.addButton("產生借字字型…", QMessageBox.ActionRole) if (out / CHARMAP_FILE).exists() else None
         if font_btn:
             box.setInformativeText("這次的譯文用了借字表：遊戲要搭配借字字型才會顯示正確的中文，請按「產生借字字型」。")
         export_btn = box.addButton("輸出完整遊戲…", QMessageBox.AcceptRole)
-        apply_btn = box.addButton("套用到遊戲資料夾", QMessageBox.ActionRole)
         box.addButton("只要補丁檔", QMessageBox.RejectRole)
         box.setDefaultButton(export_btn)
         box.exec()
@@ -1388,8 +1274,6 @@ class MainWindow(QMainWindow):
             self.make_font()
         elif box.clickedButton() is export_btn:
             self.export_game()
-        elif box.clickedButton() is apply_btn:
-            self.apply_to_game()
 
     def make_font(self, src=None, family=None):
         """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。"""

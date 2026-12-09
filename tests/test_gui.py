@@ -20,8 +20,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E
 
 from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
-    COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, apply_to_game, export_game, move_out_added,
-    restore_game,
+    COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, export_game,
 )
 from galtl.gui.preview import NO_END, NO_START, wrap  # noqa: E402
 from galtl.project import Project  # noqa: E402
@@ -305,32 +304,6 @@ def test_preview_fit_and_popout(win, qtbot):
     assert pv.pop_win is not None and pv.scroll.window() is pv.pop_win
     pv.pop_win.close()  # 關視窗就搬回主畫面
     assert not pv.pop_act.isChecked() and pv.scroll.window() is win
-
-
-def test_apply_and_restore_game(tmp_path):
-    out, game, bak = tmp_path / "out", tmp_path / "game", tmp_path / "proj" / "game_backup"
-    (out / "sub").mkdir(parents=True)
-    game.mkdir()
-    (game / "data.arc").write_bytes(b"original")
-    (game / "keep.txt").write_bytes(b"untouched")
-    (out / "data.arc").write_bytes(b"patched")
-    (out / "sub" / "new.bin").write_bytes(b"new")
-
-    copied, added = apply_to_game(out, game, bak)
-    assert sorted(copied) == ["data.arc", "sub/new.bin"] and added == ["sub/new.bin"]
-    assert (game / "data.arc").read_bytes() == b"patched" and (bak / "data.arc").read_bytes() == b"original"
-    (out / "data.arc").write_bytes(b"patched2")
-    apply_to_game(out, game, bak)  # 再套用一次：備份仍是最初的原檔
-    assert (bak / "data.arc").read_bytes() == b"original" and not (bak / "sub").exists()
-
-    restored, still = restore_game(game, bak)
-    assert restored == ["data.arc"] and still == ["sub/new.bin"]
-    assert (game / "data.arc").read_bytes() == b"original" and (game / "keep.txt").read_bytes() == b"untouched"
-    dest = move_out_added(game, bak, still)
-    assert not (game / "sub" / "new.bin").exists() and (dest / "sub" / "new.bin").read_bytes() == b"new"
-    assert restore_game(game, bak)[0] == ["data.arc"]  # 移出去的檔案不會被當成原檔還原
-    with pytest.raises(ValueError):
-        apply_to_game(tmp_path / "empty", game, bak)
 
 
 def test_export_full_game(tmp_path):
