@@ -167,6 +167,25 @@ key 穷举补上。
 | `ks.py` | `.ks` 逐行抽取可翻译本文（对白、`*label|标题`），跳过注释、`@` 指令、`[iscript]` 块；回写只替换本文，行首/行尾 tag 与换行原样保留，改过的文件以 UTF-16LE+BOM 写出 |
 | `engine.py` | `KiriKiriEngine`：`unpack` 只解 `.ks` 到 `work/orig/`；条目 id = `包内路径#行号`；`inject` 写 `work/patch/`；`repack` 打成 `patch.xp3`（游戏已有则 `patchN.xp3`）；`verify` 检查每个封包原样重封与原档一致、每个脚本解码再编码与原档一致 |
 
+| `tlg.py` | TLG5 / TLG6（3/4 色、含 TLG0 sds 外壳）纯 Python 解码成 PNG，按 GARbro `ImageTLG.cs` 移植；720p 一张约 6 秒，结果缓存在 `work/res/` |
+
+### 预览数据（`Entry.meta`）与说话人
+
+`extract` 逐行追踪 KAG 状态，每句填 `voice`（只属于下一句）、`bg`、`sprites`（由后往前）、`textbox`（`[position]` 的 `frame` 与框），
+`Entry.speaker` 取自说话人样式。规则在 `ks.DEFAULT_RULES`，各作宏不同时用 `options["kag"]` 覆盖任一键，例如：
+
+```json
+{"kag": {"voice": {"vo": "file"}, "sprite": {"chara_show": "storage"}, "sprite_slot": ["name"],
+         "speaker": ["^\\[say who=(?P<name>[^\\]]+)\\]"]}}
+```
+
+默认涵盖：语音 `voice/playvoice/vo/playse`；背景 `bg/back` 与 `image layer=base`；立绘 `fg/chara/char/ld/stand` 与 `image layer=数字`，
+`clfg/cl/freeimage/chara_hide/fgout` 清除；说话人 `[名前 id=【X】]`、`[ns]X[nse]`、`[name text=X]`、独立一行的 `【X】` 或 `#X`，
+遇到 `[p]/[pg]/[cm]/[er]/[￥]/[改ページ]` 清空。`[macro]…[endmacro]` 与 `[iscript]` 块整段跳过。注意：说话人规则也决定本文从哪里开始，
+回写时用同一份规则，**改了 `kag` 选项要重新抽取**。
+
+`resource(work_dir, name)` 按需从原封包取文件（不分大小写、可省扩展名，按 png/jpg/bmp/tlg/ogg/wav 顺序找），后面的 patch 封包覆盖前面的。
+
 译文里的换行会转成 `[r]`；行中间的 tag（`[r]`、`[ruby …]` 等）译者必须原样保留。
 
 ### 中文显示方案（调查结论，**未经真实游戏验证**）
@@ -190,3 +209,6 @@ key 穷举补上。
 - patch.xp3 平放 / `patchN.xp3` 命名能否被各作读到。
 - 抽取规则对各作自订宏（说话人标签、选项宏如 `[link]`/`@seladd text=`）的覆盖程度；目前不识别说话人。
 - 上面的中文字体方案。
+- 预览：默认标签表只是常见写法，各作要按实际宏调 `options["kag"]`；`playse` 也当语音（可能把音效当语音）；
+  不处理 `page=back` + `trans` 的时序、立绘的坐标/表情差分合成、`sgat` 差分 TLG。
+- TLG 解码只与测试内的编码器互相验证（含 32 种滤波、逸出码），尚未用官方编码器产出的真实 TLG 核对；不支持 TLG6 灰阶。
