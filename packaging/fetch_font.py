@@ -29,10 +29,10 @@ def main() -> int:
         data = urllib.request.urlopen(url, timeout=120).read()
         got = hashlib.sha256(data).hexdigest()
         if got != sha:
-            print(f"{name} 雜湊不符：{got}（預期 {sha}）", file=sys.stderr)
+            print(f"{name}: sha256 mismatch {got} (expected {sha})", file=sys.stderr)
             return 1
         dst.write_bytes(data)
-        print(f"{name}：{len(data):,} bytes")
+        print(f"{name}: {len(data):,} bytes")  # 只印 ASCII：Windows 主控台是 cp1252
     return 0
 
 
