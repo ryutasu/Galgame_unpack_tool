@@ -46,6 +46,30 @@ def make_charmap(entries: list[Entry], encoding: str = "cp932") -> dict[str, str
     return bgi_inject.build_charmap([t for e in entries for t in (e.source, e.target)], encoding)
 
 
+def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list[str]:
+    """套用 preview.stand 設定處理一次立繪指令，更新畫面上的角色並回傳立繪檔名（由後往前）。
+
+    cfg：cmd 指令名、args 字串參數個數、key 角色參數位置、name 檔名樣板（{n} 為第 n 個參數）、
+    map {位置: {值: 替換}}、default {位置: 預設}、keep [位置]（空白時沿用該角色上次的值，退場也保留）、
+    exit_if_empty 該參數空白＝角色退場、clear_if_empty 該參數空白＝全部退場。
+    """
+    key = args[cfg.get("key", 0)]
+    if "clear_if_empty" in cfg and not args[cfg["clear_if_empty"]]:
+        chars.clear()
+    elif "exit_if_empty" in cfg and not args[cfg["exit_if_empty"]]:
+        chars.pop(key, None)
+    else:
+        keep, last, cur = {str(k) for k in cfg.get("keep", ())}, mem.setdefault(key, {}), {}
+        for k, v in enumerate(args):
+            k = str(k)
+            v = cfg.get("map", {}).get(k, {}).get(v, v)
+            if not v:
+                v = (last.get(k) if k in keep else None) or cfg.get("default", {}).get(k, "")
+            cur[k] = last[k] = v
+        chars[key] = cur
+    return [cfg["name"].format(*(c[str(k)] for k in range(len(c)))) for c in chars.values()]
+
+
 @register
 class BgiEngine(Engine):
     name = "bgi"
@@ -101,7 +125,11 @@ class BgiEngine(Engine):
         out = []
         scripts = self._scripts(work_dir)
         cmd_role: dict[str, list] = {}  # 指令名 -> [(角色, 參數位置)]
-        for r, cmds in self.options.get("preview", {}).items():
+        preview = self.options.get("preview", {})
+        stand = preview.get("stand")
+        for r, cmds in preview.items():
+            if r == "stand":
+                continue
             for c in cmds:
                 c, n = (c, 1) if isinstance(c, str) else c
                 cmd_role.setdefault(c, []).append((r, n))
@@ -126,12 +154,15 @@ class BgiEngine(Engine):
             # 依引用順序（含空字串）走一遍，記下每句台詞當下的語音 / 背景 / 立繪
             seq = sorted(refs + info["erefs"])
             words = [text.get(soff, "") for _, soff, _ in seq]
-            scene, state = {}, {"voice": None, "bg": None, "sprites": []}
+            scene, state, chars, mem = {}, {"voice": None, "bg": None, "sprites": []}, {}, {}
             for i, w in enumerate(words):
+                if stand and w == stand["cmd"] and i >= stand["args"]:
+                    state["sprites"] = _stand(stand, words[i - stand["args"]:i], chars, mem)
                 for r, n in cmd_role.get(w, ()):
                     arg = words[i - n] if i >= n else ""
                     if r == "sprite_clear":
                         state["sprites"] = []
+                        chars.clear()
                     elif r == "sprite" and arg:
                         state["sprites"].append(arg)
                     elif r in ("voice", "bg"):
