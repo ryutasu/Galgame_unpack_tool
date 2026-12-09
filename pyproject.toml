@@ -11,7 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 gui = ["PySide6"]
-dev = ["pytest"]
+dev = ["pytest", "pytest-qt"]
 
 [tool.setuptools.packages.find]
 include = ["galtl*"]
