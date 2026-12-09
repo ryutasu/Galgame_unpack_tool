@@ -172,6 +172,7 @@ def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> by
 class QlieEngine(Engine):
     name = "qlie"
     title = "QLIE（FilePackVer3.0 .pack）"
+    out_extras = ("galtl_charmap.json",)  # 借字表只給工具還原用，不放進遊戲
 
     @classmethod
     def detect(cls, game_dir):

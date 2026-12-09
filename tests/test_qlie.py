@@ -191,6 +191,7 @@ def test_engine_roundtrip(game, tmp_path):
     assert eng.verify(work) == []
     eng.repack(work, out)
     assert json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")) == {"这": "這"}
+    assert cls.out_extras == ("galtl_charmap.json",)
 
     # 漢化後的遊戲資料夾重抽：條目數、順序、id 與原版一致（多人合併靠這個）
     done = tmp_path / "done"
