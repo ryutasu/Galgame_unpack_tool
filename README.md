@@ -28,6 +28,10 @@
 
 ## 給開發者
 
+**機密守則（必守）**：譯文屬機密，**絕對不可進 GitHub**；真實遊戲的原文、圖片、語音、封包同樣不進倉庫。
+翻譯專案資料夾、譯文包（`.galtr`）、CSV 匯出只在使用者本機與成員之間傳遞。
+測試、文件、PR 說明、截圖一律使用自製假資料。`.gitignore` 已擋下常見產物，但提交前仍請檢查 `git status`。
+
 ```
 pip install -e ".[dev,gui]"
 pytest
@@ -46,6 +50,8 @@ Windows 免安裝版由 `.github/workflows/windows-release.yml` 用 PyInstaller 
 | `galtl/project.py` | 翻譯專案格式：`Entry`、`Project`（`project.json` + `text/<場景>.jsonl`）、重新抽取時的 `merge` |
 | `galtl/engines/` | 各引擎。目前是原本的抽取腳本（行為未改），用法見 [`galtl/engines/README.md`](galtl/engines/README.md) |
 | `galtl/gui/` | PySide6 視窗（`python -m galtl.gui`）：深色主題、開遊戲資料夾自動辨識引擎、場景清單（含進度）、原文/譯文對照表、遊戲畫面預覽（依 `Entry.meta` 的 bg/sprites/textbox 經 `Engine.resource()` 疊圖，避頭尾折行、超框標紅，可手動指定對話框底圖）、語音播放、專案設定（目標語言 `options.target_lang` = `zh-Hant`/`zh-Hans` 與引擎選項）、CSV 匯出匯入、另存備份、打包；解包/打包在背景執行緒跑。GUI 在專案資料夾另用 `work/`（引擎 work_dir）、`out/`（打包成品，每次打包會清空重建）、`preview.json`（預覽設定），三者不屬於 `galtl.project` 格式 |
+| `galtl/collab.py` | 多份譯文合併 `merge_many`：來源（專案資料夾／譯文包／漢化版遊戲）、衝突決議、存檔續作 |
+| `galtl/settings.py` | 使用者本機設定（目前使用者名稱），不進專案檔 |
 | `galtl/tools/` | 通用小工具 |
 | `tests/` | pytest；`tests/test_engine.py` 裡的玩具引擎就是新引擎的寫法範例 |
 
@@ -58,10 +64,15 @@ verify 要能證明「不改譯文時往返結果與原檔一致」。
 ## 翻譯專案格式
 
 ```
-<專案>/project.json          {"format": 1, "engine": "bgi", "game_dir": "...", "options": {...}}
-<專案>/text/<場景>.jsonl      每行一條：id, source, target, speaker, scene, status, note, meta
+<專案>/project.json          {"engine", "format", "game_dir", "members", "options", "project_id"}
+<專案>/text/<場景>.jsonl      每行一條：id, source, target, speaker, scene, status, note,
+                              translator, updated, assignee, comments, meta
 <專案>/.backup/<時間>/         save 前的上一版
+<專案>/.merge/session.json      合併多份譯文到一半的決議進度（本機用）
 ```
+
+輸出穩定：同內容必得同位元組（鍵序固定、巢狀 dict 排序、`\n` 換行）。舊專案缺的欄位讀入時用預設值。
+多人協作（合併多位組員的譯文）見 [`docs/collaboration.md`](docs/collaboration.md)；目前使用者名稱存在本機設定（`galtl.settings`）。
 
 `Entry.meta` 的共用鍵 `voice`、`bg`、`sprites`、`textbox` 供 GUI 預覽，資源名由 `Engine.resource()` 轉成檔案；
 其餘鍵由引擎自訂。`project.json` 的 `options.target_lang` 記譯文語言（`zh-Hant` / `zh-Hans`）。

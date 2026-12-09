@@ -6,15 +6,19 @@
       project.json          # 專案資訊：遊戲目錄、引擎名、引擎 options、格式版本
       text/<scene>.jsonl    # 每個場景一檔，每行一條 Entry，順序 = 遊戲內順序
       .backup/<UTC 時間>/    # save 前的上一版，間隔至少 BACKUP_INTERVAL 秒，保留最近 BACKUPS 份（不進 Git）
+      .merge/session.json    # 多份專案合併到一半的決議進度（galtl.collab），不進 Git
 
-每行固定鍵序、不轉義非 ASCII，一句改動在 diff 裡就是一行。
+輸出穩定：每行一條、頂層鍵序固定、巢狀 dict 依鍵排序、不轉義非 ASCII、換行一律 \n，
+同樣內容必得同樣位元組，一句改動在 Git diff 裡就是一行。
 """
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import shutil
 import time
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -37,6 +41,10 @@ class Entry:
     scene: str = ""         # 場景/腳本名，同時決定存在哪個 text/<scene>.jsonl
     status: str = "untranslated"
     note: str = ""          # 譯者備註
+    translator: str = ""    # 最後修改譯文的人
+    updated: str = ""       # 最後修改時間（UTC，ISO 8601，例如 2026-12-09T12:00:00Z）；空 = 從未編輯
+    assignee: str = ""      # 指派對象，可空（選用）
+    comments: list[dict[str, str]] = field(default_factory=list)  # [{"author", "time", "text"}]，依時間排序
     meta: dict[str, Any] = field(default_factory=dict)
     """引擎資料，原樣保存。下列共用鍵供 GUI 預覽，抽不到就不填；值是資源名，交給 Engine.resource() 解析：
         voice:   str        這句的語音
@@ -50,6 +58,54 @@ class Entry:
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError(f"{self.id}: 不認識的狀態 {self.status!r}")
+
+    def set_target(self, target: str, user: str, status: str | None = None) -> bool:
+        """GUI 改譯文時用：同時記下 translator 與 updated。內容沒變回傳 False。"""
+        if status is None and target == self.target:
+            return False  # 譯文沒變就不動狀態（例如保留 reviewed）
+        status = status or ("translated" if target else "untranslated")
+        if (target, status) == (self.target, self.status):
+            return False
+        if status not in STATUSES:
+            raise ValueError(f"{self.id}: 不認識的狀態 {status!r}")
+        self.target, self.status = target, status
+        self.translator, self.updated = user, now()
+        return True
+
+    def add_comment(self, user: str, text: str) -> None:
+        self.comments.append({"author": user, "time": now(), "text": text})
+
+
+def source_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _canon(v: Any) -> Any:
+    """巢狀 dict 依鍵排序，讓同內容輸出同位元組。"""
+    if isinstance(v, dict):
+        return {k: _canon(v[k]) for k in sorted(v)}
+    if isinstance(v, list):
+        return [_canon(x) for x in v]
+    return v
+
+
+def entry_line(e: Entry) -> str:
+    return json.dumps({k: _canon(getattr(e, k)) for k in _KEYS}, ensure_ascii=False)
+
+
+def read_lines(text: str, where: str) -> list[Entry]:
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.strip():
+            try:
+                out.append(Entry(**json.loads(line)))
+            except (ValueError, TypeError) as err:
+                raise ValueError(f"{where}:{n}: {err}") from err
+    return out
 
 
 _KEYS = [f.name for f in fields(Entry)]
@@ -69,14 +125,15 @@ class Project:
     options: dict[str, Any] = field(default_factory=dict)
     """傳給引擎的 options，另含共用鍵：target_lang（"zh-Hant" 或 "zh-Hans"，譯文語言）。"""
     entries: list[Entry] = field(default_factory=list)
+    members: list[str] = field(default_factory=list)  # 漢化組成員名稱；目前使用者見 galtl.settings
 
     def save(self) -> None:
         self._backup()
         text_dir = self.root / "text"
         text_dir.mkdir(parents=True, exist_ok=True)
-        meta = {"format": FORMAT_VERSION, "engine": self.engine,
-                "game_dir": self.game_dir, "options": self.options}
-        _write(self.root / "project.json", json.dumps(meta, ensure_ascii=False, indent=2) + "\n")
+        meta = {"format": FORMAT_VERSION, "engine": self.engine, "game_dir": self.game_dir,
+                "members": self.members, "options": self.options}
+        _write(self.root / "project.json", json.dumps(_canon(meta), ensure_ascii=False, indent=2) + "\n")
 
         seen: set[str] = set()
         by_file: dict[str, list[str]] = {}
@@ -84,8 +141,7 @@ class Project:
             if e.id in seen:
                 raise ValueError(f"重複的條目 ID：{e.id}")
             seen.add(e.id)
-            row = {k: getattr(e, k) for k in _KEYS}
-            by_file.setdefault(_scene_file(e.scene), []).append(json.dumps(row, ensure_ascii=False))
+            by_file.setdefault(_scene_file(e.scene), []).append(entry_line(e))
         for name, lines in by_file.items():
             _write(text_dir / name, "\n".join(lines) + "\n")
         for old in text_dir.glob("*.jsonl"):
@@ -138,7 +194,8 @@ class Project:
                 if e is None:
                     unknown.append(row["id"])
                     continue
-                e.target = row["target"] or ""
+                if (row["target"] or "") != e.target:
+                    e.target, e.updated = row["target"] or "", now()
                 e.note = row.get("note") or e.note
                 st = row.get("status")
                 if st not in STATUSES or (st == "untranslated" and e.target):
@@ -154,13 +211,24 @@ class Project:
             raise ValueError(f"不支援的專案格式版本：{meta.get('format')}")
         entries = []
         for path in sorted((root / "text").glob("*.jsonl")):
-            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                if line.strip():
-                    try:
-                        entries.append(Entry(**json.loads(line)))
-                    except (ValueError, TypeError) as err:
-                        raise ValueError(f"{path.name}:{n}: {err}") from err
-        return cls(root, meta["engine"], meta.get("game_dir", ""), meta.get("options", {}), entries)
+            entries += read_lines(path.read_text(encoding="utf-8"), path.name)
+        return cls(root, meta["engine"], meta.get("game_dir", ""), meta.get("options", {}), entries,
+                   meta.get("members", []))
+
+    def export_translations(self, path: Path, user: str = "") -> int:
+        """匯出譯文包（建議副檔名 .galtr）：只含有譯文或留言的條目，回傳條數。
+
+        每條：id、scene、source_hash（原文雜湊，對方用來確認是同一句）、target、translator、
+        updated、status、comments。交給統整者用 galtl.collab.from_translations 讀入合併。
+        """
+        rows = [{"id": e.id, "scene": e.scene, "source_hash": source_hash(e.source), "target": e.target,
+                 "translator": e.translator, "updated": e.updated, "status": e.status,
+                 "comments": _canon(e.comments)}
+                for e in self.entries if e.target or e.comments]
+        pack = {"format": FORMAT_VERSION, "kind": "galtl-translations", "engine": self.engine,
+                "exporter": user, "exported": now(), "entries": rows}
+        _write(Path(path), json.dumps(pack, ensure_ascii=False, indent=1) + "\n")
+        return len(rows)
 
 
 def _write(path: Path, text: str) -> None:
