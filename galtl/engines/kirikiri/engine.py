@@ -8,6 +8,10 @@ repack 把 patch/ 打成 out_dir/patch.xp3（遊戲已有 patch.xp3 時用 patch
 
 options：
     archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）
+    kag        覆蓋 ks.DEFAULT_RULES 的鍵：語音/背景/立繪/文字框標籤與說話人樣式（各作巨集不同）
+
+預覽：extract 在 Entry.meta 填 voice/bg/sprites/textbox，resource() 按需從原封包取檔
+（不分大小寫、可省副檔名），TLG 轉成 PNG，快取在 work_dir/res/。
 """
 from __future__ import annotations
 
@@ -15,13 +19,17 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import tempfile
 from pathlib import Path
 
 from galtl.engine import Engine, register
 from galtl.project import Entry
 
-from . import ks, xp3
+from . import ks, tlg, xp3
+
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tlg')
+AUDIO_EXT = ('.ogg', '.wav')
 
 PATCH_RE = re.compile(r'^patch(\d*)\.xp3$', re.I)
 
@@ -66,7 +74,9 @@ class KiriKiriEngine(Engine):
         orig = work_dir / 'orig'
         shutil.rmtree(orig, ignore_errors=True)
         scripts, arcs = {}, []
-        for arc in _archives(game_dir, self.options.get('archives')):
+        arc_list = _archives(game_dir, self.options.get('archives'))
+        for i, arc in enumerate(arc_list):
+            self.report('解包 ' + arc.name, i / len(arc_list))
             arcs.append({'name': arc.name, 'sha1': _sha1(arc)})
             with xp3.Archive(str(arc)) as a:
                 for e in a.entries:
@@ -79,19 +89,24 @@ class KiriKiriEngine(Engine):
         state = {'game_dir': str(game_dir), 'archives': arcs, 'scripts': scripts}
         (work_dir / 'kirikiri.json').write_text(
             json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
+        self._index = None
+        self.report('解包', 1.0)
 
     def _state(self, work_dir: Path) -> dict:
         return json.loads((work_dir / 'kirikiri.json').read_text(encoding='utf-8'))
 
     def extract(self, work_dir):
         work_dir = Path(work_dir)
-        out = []
-        for name in sorted(self._state(work_dir)['scripts']):
+        out, rules = [], ks.rules(self.options.get('kag'))
+        names = sorted(self._state(work_dir)['scripts'])
+        for i, name in enumerate(names):
+            self.report('抽取文本', i / len(names))
             text, _ = ks.decode((work_dir / 'orig' / name).read_bytes())
             scene = name.rsplit('/', 1)[-1][:-3]
-            for u in ks.units(text):
-                out.append(Entry(f'{name}#{u.line + 1}', u.text, scene=scene,
-                                 meta={'file': name, 'line': u.line, 'kind': u.kind}))
+            for u in ks.units(text, rules):
+                out.append(Entry(f'{name}#{u.line + 1}', u.text, speaker=u.speaker, scene=scene,
+                                 meta={'file': name, 'line': u.line, 'kind': u.kind, **u.meta}))
+        self.report('抽取文本', 1.0)
         return out
 
     def inject(self, work_dir, entries):
@@ -103,15 +118,18 @@ class KiriKiriEngine(Engine):
             if e.target and e.target != e.source:
                 by_file.setdefault(e.meta['file'], {})[e.meta['line']] = (e.source, e.target)
         flat: dict[str, str] = {}
-        for name, repl in sorted(by_file.items()):
+        rules = ks.rules(self.options.get('kag'))
+        for i, (name, repl) in enumerate(sorted(by_file.items())):
+            self.report('回寫譯文', i / len(by_file))
             base = name.rsplit('/', 1)[-1]
             # shortcut: patch 內一律平放（吉里吉里按檔名搜 autopath），同名不同目錄直接報錯；遇到再改成保留目錄
             if base.lower() in flat:
                 raise ValueError(f'patch 內檔名衝突：{flat[base.lower()]} 與 {name}')
             flat[base.lower()] = name
-            data = ks.apply((work_dir / 'orig' / name).read_bytes(), repl)
+            data = ks.apply((work_dir / 'orig' / name).read_bytes(), repl, rules)
             patch.mkdir(parents=True, exist_ok=True)
             (patch / base).write_bytes(data)
+        self.report('回寫譯文', 1.0)
 
     def repack(self, work_dir, out_dir):
         work_dir, out_dir = Path(work_dir), Path(out_dir)
@@ -122,7 +140,9 @@ class KiriKiriEngine(Engine):
         nums = [int(m.group(1) or 1) for p in game_dir.glob('*.xp3') if (m := PATCH_RE.match(p.name))]
         name = 'patch.xp3' if not nums else f'patch{max(nums) + 1}.xp3'
         out_dir.mkdir(parents=True, exist_ok=True)
+        self.report('封包 ' + name, None)
         xp3.pack_dir(str(patch), str(out_dir / name))
+        self.report('封包 ' + name, 1.0)
 
     def verify(self, work_dir):
         """不改譯文時：每個封包原樣重封與原檔逐位元組一致；每個腳本回寫後與原檔一致。"""
@@ -147,3 +167,48 @@ class KiriKiriEngine(Engine):
             if ks.encode(text, enc) != raw:
                 problems.append(f'{name}：解碼再編碼與原檔不一致')
         return problems
+
+    def resource(self, work_dir, name):
+        """資源名 → 檔案路徑。找不到、加密或格式不支援回傳 None。"""
+        if not name:
+            return None
+        work_dir = Path(work_dir)
+        if getattr(self, '_index', None) is None:
+            self._index = {}
+            state = self._state(work_dir)
+            for arc in state['archives']:        # 後面的封包（patch）覆蓋前面的
+                try:
+                    with xp3.Archive(str(Path(state['game_dir']) / arc['name'])) as a:
+                        for e in a.entries:
+                            if not e.encrypted:
+                                self._index[e.name.rsplit('/', 1)[-1].lower()] = (arc['name'], e.name)
+                except (OSError, xp3.Xp3Error):
+                    continue
+        key = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
+        hit = self._index.get(key)
+        if hit is None:
+            hit = next((self._index[key + ext] for ext in IMAGE_EXT + AUDIO_EXT
+                        if key + ext in self._index), None)
+        if hit is None:
+            return None
+        arc_name, entry_name = hit
+        base = entry_name.rsplit('/', 1)[-1]
+        res = work_dir / 'res'
+        is_tlg = base.lower().endswith('.tlg')
+        dst = res / (base[:-4] + '.png' if is_tlg else base)
+        if dst.exists():
+            return dst
+        state = self._state(work_dir)
+        try:
+            with xp3.Archive(str(Path(state['game_dir']) / arc_name)) as a:
+                e = next(e for e in a.entries if e.name == entry_name)
+                data = a.read(e)
+            if is_tlg:
+                data = tlg.to_png(data)
+        except (OSError, StopIteration, xp3.Xp3Error, tlg.TlgError, IndexError, struct.error):
+            return None
+        res.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + '.tmp')
+        tmp.write_bytes(data)
+        tmp.replace(dst)
+        return dst
