@@ -22,7 +22,7 @@ def load() -> dict[str, Any]:
     p = config_dir() / "settings.json"
     try:
         return json.loads(p.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):  # 檔案不存在或被改壞：當成沒設定，不要讓編輯譯文跟著失敗
         return {}
 
 

@@ -13,7 +13,7 @@ KAG 抽取与回写、TLG 预览，成品为 `patch.xp3`。旧的 `decrypt_ks.py
 |---|---|
 | `xp3.py` | XP3 读写：v1/v2 头、zlib 索引与数据段、多段文件、adler32 校验、未知 chunk 原样保留；未修改文件搬运原始段字节，「解包不改再封包」逐字节一致。也可当 CLI：`python -m galtl.engines.kirikiri.xp3 list/unpack/pack/repack` |
 | `ks.py` | `.ks` 逐行抽取可翻译本文（对白、`*label|标题`），跳过注释、`@` 指令、`[iscript]` 块；回写只替换本文，行首/行尾 tag 与换行原样保留，改过的文件以 UTF-16LE+BOM 写出 |
-| `engine.py` | `KiriKiriEngine`：`unpack` 只解 `.ks` 到 `work/orig/`；条目 id = `包内路径#文件内序号`（从 0 起；旧版 `#行号` 用 `legacy_ids()` 一次性对照，行号留在 `meta.line`），patch 里平放的同名脚本视为覆盖原路径；`inject` 写 `work/patch/`；`repack` 打成 `out_dir/patch.xp3`（解包时游戏已有 patch 则 `patchN.xp3`），内含 `galtl_patch` 标记条目，已套用到游戏后重新解包会略过它（不把译文当原文），重打包沿用同一名称覆盖；`inject` 时译文的 `[标签]` 与原文不同（`[r]` 除外）会报错并给出条目位置，字面 `[` 要写成 `[[`；`verify` 检查原封包解包后未被改动、每个脚本解码再编码与原档一致 |
+| `engine.py` | `KiriKiriEngine`：`unpack` 只解 `.ks` 到 `work/orig/`；条目 id = `包内路径#文件内序号`（从 0 起；旧版 `#行号` 用 `legacy_ids()` 一次性对照，行号留在 `meta.line`），patch 里平放的同名脚本视为覆盖原路径；`inject` 写 `work/patch/`；`repack` 打成 `out_dir/patch.xp3`（解包时游戏已有 patch 则 `patchN.xp3`），内含 `galtl_patch` 标记条目，游戏资料夹里已有本工具的补丁时，重新解包会略过它（不把译文当原文；`allow_patched` 时照解，供合并译文收回），重打包沿用同一名称；`inject` 时译文的 `[标签]` 与原文不同（`[r]` 除外）会报错并给出条目位置，字面 `[` 要写成 `[[`；`verify` 检查原封包解包后未被改动、每个脚本解码再编码与原档一致 |
 
 | `tlg.py` | TLG5 / TLG6（3/4 色、含 TLG0 sds 外壳）纯 Python 解码成 PNG，按 GARbro `ImageTLG.cs` 移植；720p 一张约 6 秒，结果缓存在 `work/res/` |
 

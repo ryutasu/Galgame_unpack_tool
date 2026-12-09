@@ -172,7 +172,7 @@ def test_engine_roundtrip(tmp_path):
     assert enc == 'utf-16-le-bom' and '[cm]早安，[r]世界。[l][r]\r\n' in text
     assert (game / 'data.xp3').read_bytes() == before                    # 遊戲目錄不動
 
-    # 自家補丁套用到遊戲後：重打包沿用 patch.xp3 覆蓋；重新解包略過它，原文不被譯文取代
+    # 遊戲資料夾已放入自家補丁：重打包沿用 patch.xp3 覆蓋；重新解包略過它，原文不被譯文取代
     (game / 'patch.xp3').write_bytes((out / 'patch.xp3').read_bytes())
     eng.repack(work, out)
     assert sorted(p.name for p in out.iterdir()) == ['patch.xp3']
@@ -217,7 +217,7 @@ def test_ids_stable_after_inject(tmp_path):
     assert (out / 'patch.xp3').exists()
     work2 = tmp_path / 'work2'
     work2.mkdir()
-    KiriKiriEngine({'archives': ['data.xp3', 'patch.xp3']}).unpack(product, work2)   # 明列時自家補丁照解
+    KiriKiriEngine({'allow_patched': True}).unpack(product, work2)   # collab.from_game 收回譯文時自家補丁照解
     again = eng.extract(work2)
     assert [e.id for e in again] == [e.id for e in entries]
     assert [e.source for e in again] == [e.target.replace('\n', '[r]') for e in entries]

@@ -27,7 +27,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .project import Entry, Project, now, source_hash
+from .project import STATUSES, Entry, Project, now, source_hash
 
 
 @dataclass
@@ -158,7 +158,8 @@ def from_translations(path: Path, name: str | None = None) -> Source:
     if d.get("kind") != "galtl-translations":
         raise ValueError(f"{path}: 不是譯文包")
     recs = {r["id"]: Rec(r["target"], r.get("translator", ""), r.get("updated", ""),
-                         r.get("status", "translated"), r.get("comments", []), r["source_hash"])
+                         r["status"] if r.get("status") in STATUSES else "translated",
+                         r.get("comments", []), r["source_hash"])
             for r in d["entries"]}
     return Source(name or d.get("exporter") or Path(path).stem, recs)
 
@@ -172,7 +173,7 @@ def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] 
     """
     from . import engine
 
-    eng = engine.get(main.engine)(main.options)
+    eng = engine.get(main.engine)({**main.options, "allow_patched": True})  # 本來就是讀漢化版，別擋
     with tempfile.TemporaryDirectory() as work:
         eng.unpack(Path(game_dir), Path(work))
         theirs = eng.extract(Path(work))
@@ -181,7 +182,10 @@ def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] 
         opt = main.options.get("charmap")
         charmap = (json.loads(f.read_text(encoding="utf-8")) if f.is_file()
                    else opt if isinstance(opt, dict) else {})
-    undo = str.maketrans({v: k for k, v in charmap.items()})
+    try:
+        undo = str.maketrans({v: k for k, v in charmap.items()})
+    except (ValueError, TypeError, AttributeError) as err:
+        raise ValueError(f"借字表格式錯誤（應為「原字: 借字」的單字元對應）：{err}") from err
     mine_by_scene, theirs_by_scene = _group(main.entries), _group(theirs)
     recs, unaligned = {}, []
     for scene, mine in mine_by_scene.items():

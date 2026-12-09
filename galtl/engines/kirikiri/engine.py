@@ -8,7 +8,7 @@ repack 把 patch/ 打成 out_dir/patch.xp3（遊戲已有 patch.xp3 時用 patch
 
 options：
     archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）；
-               預設會略過本工具輸出的補丁（內含 galtl_patch 標記），明列時照解
+               預設會略過本工具輸出的補丁（內含 galtl_patch 標記），明列或 allow_patched 為真時照解
     font_name  有值時 repack 在 patch 內放入改好字型的設定：.tjs 的 userFace = "…" 與 .ks 的 [font/deffont face=…]
                （文字替換，只認字面值，不執行 TJS）；找不到 userFace 時 verify 會回報
     kag        覆蓋 ks.DEFAULT_RULES 的鍵：語音/背景/立繪/文字框標籤與說話人樣式（各作巨集不同）
@@ -95,8 +95,8 @@ class KiriKiriEngine(Engine):
         for i, arc in enumerate(arc_list):
             self.report('解包 ' + arc.name, i / len(arc_list))
             with xp3.Archive(str(arc)) as a:
-                if not named and any(e.name == MARKER for e in a.entries):
-                    # 已套用到遊戲的自家補丁：不當原檔，否則譯文會變成原文
+                if not named and not self.options.get('allow_patched') and any(e.name == MARKER for e in a.entries):
+                    # 自家補丁不當原檔，否則譯文會變成原文；allow_patched（collab.from_game 收回譯文）時照解
                     self.report(f'略過本工具輸出的補丁 {arc.name}', None)
                     continue
                 filt = self.options.get('xp3_filter')
