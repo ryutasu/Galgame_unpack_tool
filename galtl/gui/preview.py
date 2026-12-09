@@ -304,10 +304,9 @@ class PreviewPanel(QWidget):
         for box in (self.res_w, self.res_h):
             box.setEnabled(screen is None)
             box.setToolTip("由引擎提供" if screen else "")
-        if screen:
-            self.res_auto = False
-        elif self.res_auto and bg is not None and not bg.isNull():
-            self.adopt_resolution(bg.width(), bg.height())
+        size = screen or ((bg.width(), bg.height()) if bg is not None and not bg.isNull() else None)
+        if self.res_auto and size:  # 沒存過解析度：照引擎給的或第一張背景的尺寸換算版面
+            self.adopt_resolution(*size)
         c = self.canvas
         c.speaker, c.bg, c.sprites, c.screen = speaker, bg, list(sprites), tuple(screen) if screen else None
         c.box_image = box_image or self.manual_box
