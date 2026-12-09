@@ -52,6 +52,8 @@ def dsc_tree(depths):
     nodes = [None]           # 0 = 根
     level, i, depth = [0], 0, 0
     while i < len(leaves):
+        if len(level) > len(leaves) - i:  # 合法的樹每層節點不會多於剩下的葉子；損壞的碼長表會讓節點數爆增
+            raise ResError("DSC 碼長表無效")
         nxt = []
         for slot in level:
             if i < len(leaves) and leaves[i][0] == depth:
@@ -94,6 +96,8 @@ def dsc_decompress(data, limit=None):
                     raise ResError("DSC 回參越界")
                 for _ in range((code & 0xFF) + 2):
                     out.append(out[-dist])
+            if len(out) > size:
+                raise ResError("DSC 解壓超過標頭大小")
     except (StopIteration, TypeError, IndexError):
         raise ResError("DSC 位元流損壞") from None
     if len(out) != size:
@@ -206,6 +210,8 @@ def cbg_decode(data):
         raise ResError("CompressedBG version 2（DCT）尚未支援")
     if bpp not in (8, 24, 32):
         raise ResError(f"CompressedBG bpp={bpp} 不支援")
+    if not w or not h or w * h > 1 << 26:  # 8192×8192 以上當損壞，免得配置數 GB
+        raise ResError(f"CompressedBG 尺寸 {w}×{h} 不合理")
     ks = key_stream(key)
     table = bytes((b - next(ks)) & 0xFF for b in data[0x30:0x30 + enc_len])
     s = x = 0
