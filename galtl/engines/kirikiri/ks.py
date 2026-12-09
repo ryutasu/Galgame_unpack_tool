@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import array
 import re
+import struct
 import sys
+import zlib
 from dataclasses import dataclass
 
 _TAG = r'\[(?!\[)[^\]]*\]'
@@ -42,8 +44,12 @@ def decode(raw: bytes) -> tuple[str, str]:
     if raw[:2] == b'\xfe\xfe' and raw[2:3] in (b'\0', b'\1') and raw[3:5] == b'\xff\xfe':
         mode = raw[2]
         return _scramble(mode, raw[5:]).decode('utf-16-le'), f'krkr-mode{mode}'
-    if raw[:3] == b'\xfe\xfe\x02':
-        raise ValueError('吉里吉里壓縮文字（mode 2）尚未支援')
+    if raw[:5] == b'\xfe\xfe\x02\xff\xfe':      # zlib 壓縮：u64 壓縮長、u64 原長、zlib 資料
+        csize, size = struct.unpack_from('<QQ', raw, 5)
+        data = zlib.decompress(raw[21:21 + csize])
+        if len(data) != size:
+            raise ValueError('壓縮文字長度不符')
+        return data.decode('utf-16-le'), 'krkr-mode2'
     if raw[:2] == b'\xff\xfe':
         return raw[2:].decode('utf-16-le'), 'utf-16-le-bom'
     if raw[:3] == b'\xef\xbb\xbf':
@@ -55,6 +61,9 @@ def decode(raw: bytes) -> tuple[str, str]:
 
 
 def encode(text: str, enc: str) -> bytes:
+    if enc == 'krkr-mode2':
+        z = zlib.compress(text.encode('utf-16-le'), 9)
+        return b'\xfe\xfe\x02\xff\xfe' + struct.pack('<QQ', len(z), len(text.encode('utf-16-le'))) + z
     if enc.startswith('krkr-mode'):
         mode = int(enc[-1])
         return b'\xfe\xfe' + bytes((mode,)) + b'\xff\xfe' + _scramble(mode, text.encode('utf-16-le'))
@@ -256,19 +265,27 @@ def units(text: str, r: dict | None = None) -> list[Unit]:
     return out
 
 
+def _tag_names(s: str) -> list[str]:
+    """本文中的標籤名（[r] 換行不算，譯者可自由增減）。"""
+    return sorted(n for n, _ in tags(s.replace('[[', '')) if n != 'r')   # [[ 是字面 [，先拿掉
+
+
 def apply(raw: bytes, repl: dict[int, tuple[str, str]], r: dict | None = None) -> bytes:
-    """repl: {行號: (原文, 譯文)}。原文對不上就報錯，避免把譯文寫到錯的行。r 須與抽取時相同。"""
+    """repl: {行號: (原文, 譯文)}。原文對不上、或譯文的標籤與原文不同就報錯（訊息只給位置，不含台詞）。
+    r 須與抽取時相同。"""
     if not repl:
         return raw
     text, _ = decode(raw)
     lines = text.splitlines(keepends=True)
-    by_line = {u.line: u for u in units(text, r)}
+    by_line = {u.line: (seq, u) for seq, u in enumerate(units(text, r))}
     for n, (src, dst) in repl.items():
-        u = by_line.get(n)
+        seq, u = by_line.get(n, (None, None))
         if u is None or u.text != src:
-            raise ValueError(f'第 {n + 1} 行原文已變，無法回寫：{src!r}')
+            raise ValueError(f'（第 {n + 1} 行）原文已變，無法回寫')
         if '\n' in dst or '\r' in dst:
             dst = dst.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '[r]')
+        if u.kind == 'text' and _tag_names(dst) != _tag_names(src):
+            raise ValueError(f'#{seq}（第 {n + 1} 行）譯文的 [標籤] 與原文不同；字面的 [ 請寫成 [[')
         line = lines[n]
         lines[n] = line[:u.start] + dst + line[u.end:]
     return encode(''.join(lines), 'utf-16-le-bom')

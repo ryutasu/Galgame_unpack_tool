@@ -111,7 +111,11 @@ class Archive:
         ofs, = struct.unpack('<Q', self.f.read(8))
         self.v2 = ofs == CUSHION
         self.index_parts = []            # [(flag, raw_index_bytes, stored_bytes)]
+        seen = set()
         while True:
+            if ofs in seen:              # 續段指回讀過的位置：壞檔，不擋會無窮迴圈
+                raise Xp3Error('index continuation loop')
+            seen.add(ofs)
             self.f.seek(ofs)
             flag = self.f.read(1)[0]
             if flag & ENC_MASK == ENC_ZLIB:

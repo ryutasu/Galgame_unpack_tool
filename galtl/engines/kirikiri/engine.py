@@ -7,7 +7,8 @@ work_dir 結構：
 repack 把 patch/ 打成 out_dir/patch.xp3（遊戲已有 patch.xp3 時用 patchN.xp3）。
 
 options：
-    archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）
+    archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）；
+               預設會略過本工具輸出的補丁（內含 galtl_patch 標記），明列時照解
     font_name  有值時 repack 在 patch 內放入改好字型的設定：.tjs 的 userFace = "…" 與 .ks 的 [font/deffont face=…]
                （文字替換，只認字面值，不執行 TJS）；找不到 userFace 時 verify 會回報
     kag        覆蓋 ks.DEFAULT_RULES 的鍵：語音/背景/立繪/文字框標籤與說話人樣式（各作巨集不同）
@@ -37,6 +38,15 @@ _USERFACE = re.compile(r'(\buserFace\s*=\s*)(["\'])(.*?)\2')
 _FONTTAG = re.compile(r'(?:\[|^\s*@)(?:font|deffont)\b[^\]\n]*', re.M)
 _FACE = re.compile(r'\bface\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s\]]+)')
 PATCH_RE = re.compile(r'^patch(\d*)\.xp3$', re.I)
+MARKER = 'galtl_patch'      # 本工具輸出的 patch.xp3 內的標記條目，遊戲不會讀它
+
+
+def _base(name: str) -> str:
+    """包內路徑 → 檔名。\\ 也當分隔（Windows 會這樣解讀），拒絕會跳出目錄的名字。"""
+    b = re.split(r'[\\/]', name)[-1]
+    if b in ('', '.', '..'):
+        raise ValueError(f'封包內檔名不合法：{name!r}')
+    return b
 
 
 def _archives(game_dir: Path, names=None) -> list[Path]:
@@ -79,11 +89,16 @@ class KiriKiriEngine(Engine):
         orig = work_dir / 'orig'
         shutil.rmtree(orig, ignore_errors=True)
         shutil.rmtree(work_dir / 'tjs', ignore_errors=True)
-        scripts, arcs, by_base = {}, [], {}
-        arc_list = _archives(game_dir, self.options.get('archives'))
+        scripts, arcs, by_base, tjs_base = {}, [], {}, {}
+        named = self.options.get('archives')
+        arc_list = _archives(game_dir, named)
         for i, arc in enumerate(arc_list):
             self.report('解包 ' + arc.name, i / len(arc_list))
             with xp3.Archive(str(arc)) as a:
+                if not named and any(e.name == MARKER for e in a.entries):
+                    # 已套用到遊戲的自家補丁：不當原檔，否則譯文會變成原文
+                    self.report(f'略過本工具輸出的補丁 {arc.name}', None)
+                    continue
                 filt = self.options.get('xp3_filter')
                 if filt is None:
                     try:
@@ -91,17 +106,21 @@ class KiriKiriEngine(Engine):
                     except xp3.Xp3Error:
                         filt = None          # 未知濾鏡：加密條目略過
                 arcs.append({'name': arc.name, 'sha1': _sha1(arc), 'filter': filt})
+                locked = sum(e.encrypted and e.name.lower().endswith(('.ks', '.tjs')) for e in a.entries)
+                if locked and filt is None:
+                    raise ValueError(f'{arc.name}：{locked} 個腳本加密方式不在已知公式內，需要分析該作的 .tpm')
                 for e in a.entries:
                     low = e.name.lower()
-                    if not low.endswith(('.ks', '.tjs')) or (e.encrypted and filt is None):
+                    if not low.endswith(('.ks', '.tjs')):
                         continue
-                    if low.endswith('.tjs'):    # 只供 sprite_tables 讀字典，不抽文本
-                        p = xp3._safe_join(str(work_dir / 'tjs'), e.name)
+                    if low.endswith('.tjs'):    # 供 sprite_tables 與 font_name 讀，不抽文本；同檔名後面的封包覆蓋
+                        key = tjs_base.setdefault(_base(e.name).lower(), e.name)
+                        p = xp3._safe_join(str(work_dir / 'tjs'), key)
                         Path(p).parent.mkdir(parents=True, exist_ok=True)
                         Path(p).write_bytes(a.read(e, filt=filt))
                         continue
                     # 吉里吉里按檔名找檔：patch 裡平放的 first.ks 覆蓋 data.xp3 的 scenario/first.ks，沿用原路徑當 key
-                    key = by_base.setdefault(e.name.rsplit('/', 1)[-1].lower(), e.name)
+                    key = by_base.setdefault(_base(e.name).lower(), e.name)
                     p = xp3._safe_join(str(orig), key)
                     Path(p).parent.mkdir(parents=True, exist_ok=True)
                     Path(p).write_bytes(a.read(e, filt=filt))
@@ -149,16 +168,14 @@ class KiriKiriEngine(Engine):
         for e in entries:
             if e.target and e.target != e.source:
                 by_file.setdefault(e.meta['file'], {})[e.meta['line']] = (e.source, e.target)
-        flat: dict[str, str] = {}
         rules = self._rules(work_dir)
         for i, (name, repl) in enumerate(sorted(by_file.items())):
             self.report('回寫譯文', i / len(by_file))
-            base = name.rsplit('/', 1)[-1]
-            # shortcut: patch 內一律平放（吉里吉里按檔名搜 autopath），同名不同目錄直接報錯；遇到再改成保留目錄
-            if base.lower() in flat:
-                raise ValueError(f'patch 內檔名衝突：{flat[base.lower()]} 與 {name}')
-            flat[base.lower()] = name
-            data = ks.apply((work_dir / 'orig' / name).read_bytes(), repl, rules)
+            base = _base(name)      # patch 內平放：unpack 已按檔名去重，不會撞名
+            try:
+                data = ks.apply((work_dir / 'orig' / name).read_bytes(), repl, rules)
+            except ValueError as err:   # 訊息只含位置，不含台詞
+                raise ValueError(f'{name}{err}') from None
             patch.mkdir(parents=True, exist_ok=True)
             (patch / base).write_bytes(data)
         self.report('回寫譯文', 1.0)
@@ -170,13 +187,15 @@ class KiriKiriEngine(Engine):
         files.update(self._font_files(work_dir, files))
         if not files:
             raise ValueError('沒有任何譯文，先 inject')
-        game_dir = Path(self._state(work_dir)['game_dir'])
-        nums = [int(m.group(1) or 1) for p in game_dir.glob('*.xp3') if (m := PATCH_RE.match(p.name))]
+        files[MARKER] = b'galtl'
+        state = self._state(work_dir)
+        # 依解包時的封包決定名稱（自家補丁已在解包時略過），重打包會沿用同一個名稱覆蓋舊補丁
+        nums = [int(m.group(1) or 1) for a in state['archives'] if (m := PATCH_RE.match(a['name']))]
         name = 'patch.xp3' if not nums else f'patch{max(nums) + 1}.xp3'
         out_dir.mkdir(parents=True, exist_ok=True)
         self.report('封包 ' + name, None)
         # 原封包有加密濾鏡時，patch 也用同一濾鏡加密（tpm 對 patch 一樣會解）
-        filt = next((a['filter'] for a in self._state(work_dir)['archives'] if a.get('filter')), None)
+        filt = next((a['filter'] for a in state['archives'] if a.get('filter')), None)
         with tempfile.TemporaryDirectory() as tmp:
             for n, data in files.items():
                 (Path(tmp) / n).write_bytes(data)
@@ -202,26 +221,16 @@ class KiriKiriEngine(Engine):
         return out
 
     def verify(self, work_dir):
-        """不改譯文時：每個封包原樣重封與原檔逐位元組一致；每個腳本回寫後與原檔一致。"""
+        """原封包解包後沒被改過；每個腳本解碼再編碼與原檔一致（成品只出 patch，原封包不重封）。"""
         work_dir = Path(work_dir)
         state = self._state(work_dir)
         game_dir = Path(state['game_dir'])
-        problems = []
-        with tempfile.TemporaryDirectory() as tmp:
-            for arc in state['archives']:
-                src = game_dir / arc['name']
-                dst = Path(tmp) / arc['name']
-                cur = _sha1(src)
-                if cur != arc['sha1']:
-                    problems.append(f'{arc["name"]}：遊戲檔在解包後被改過，請重新解包')
-                xp3.repack(str(src), str(dst))
-                if _sha1(dst) != cur:
-                    problems.append(f'{arc["name"]}：原樣重封後與原檔不一致')
-                dst.unlink()
+        problems = [f'{a["name"]}：遊戲檔在解包後被改過，請重新解包'
+                    for a in state['archives'] if _sha1(game_dir / a['name']) != a['sha1']]
         for name in state['scripts']:
             raw = (work_dir / 'orig' / name).read_bytes()
             text, enc = ks.decode(raw)
-            if ks.encode(text, enc) != raw:
+            if enc != 'krkr-mode2' and ks.encode(text, enc) != raw:   # 壓縮位元組依 zlib 版本而異，不比
                 problems.append(f'{name}：解碼再編碼與原檔不一致')
         if self.options.get('font_name'):
             tjs = [ks.decode(p.read_bytes())[0] for p in (work_dir / 'tjs').rglob('*.tjs')]
@@ -241,11 +250,15 @@ class KiriKiriEngine(Engine):
                 try:
                     with xp3.Archive(str(Path(state['game_dir']) / arc['name'])) as a:
                         for e in a.entries:
-                            if not e.encrypted or arc.get('filter'):
-                                self._index[e.name.rsplit('/', 1)[-1].lower()] = (arc['name'], e.name, arc.get('filter'))
+                            if e.encrypted and not arc.get('filter'):
+                                continue
+                            try:
+                                self._index[_base(e.name).lower()] = (arc['name'], e.name, arc.get('filter'))
+                            except ValueError:      # 會跳出目錄的檔名不收
+                                pass
                 except (OSError, xp3.Xp3Error):
                     continue
-        key = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
+        key = re.split(r'[\\/]', name)[-1].lower()
         hit = self._index.get(key)
         if hit is None:
             hit = next((self._index[key + ext] for ext in IMAGE_EXT + AUDIO_EXT
@@ -253,7 +266,7 @@ class KiriKiriEngine(Engine):
         if hit is None:
             return None
         arc_name, entry_name, filt = hit
-        base = entry_name.rsplit('/', 1)[-1]
+        base = _base(entry_name)
         res = work_dir / 'res'
         is_tlg = base.lower().endswith('.tlg')
         dst = res / (base[:-4] + '.png' if is_tlg else base)
