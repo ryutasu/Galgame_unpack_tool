@@ -6,7 +6,7 @@
 
 **下載**
 1. 登入 GitHub，打開本倉庫的 **Actions** 分頁，左邊點「Windows 版」。
-2. 點最上面一筆有綠色勾勾的執行紀錄，捲到最下面 **Artifacts**，下載 `GalgameTL-windows`（zip，約 200 MB）。
+2. 點最上面一筆有綠色勾勾的執行紀錄，捲到最下面 **Artifacts**，下載 `GalgameTL-windows`（zip，約 60 MB）。
    檔案保留 30 天；過期了請工程師在同一頁按「Run workflow」重新產生。
 3. 把 zip 解壓到任意資料夾（路徑可以有中文），雙擊裡面的 `GalgameTL.exe`。
    Windows 若跳出「已保護您的電腦」，按「其他資訊 → 仍要執行」。
