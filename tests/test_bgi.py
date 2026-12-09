@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """BGI 合成資料往返測試（尚未用真實遊戲檔驗證）。"""
+import os
 import struct
 
 import pytest
@@ -339,3 +340,42 @@ def test_charmap_missing_and_verify(tmp_path):
     table = bgi_inject.charmap_table(cmap).splitlines()
     assert table[0].startswith("char\t") and len(table) == 3
     assert json.loads((work / "missing.json").read_text(encoding="utf-8")) == {}
+
+
+def test_empty_string_refs_survive_inject():
+    # 真實遊戲裡 message(語音, 名字, 正文) 的語音/名字常是空字串，它們也被 0x03 引用
+    data = bcs_of(["", "", "こんにちは。", "message", "v001", "", "静かな夜。", "message"])
+    info = bgi_bcs.parse(data)
+    assert len(info["erefs"]) == 3
+    assert bgi_inject.inject(data, {}) == data
+    hello = next(o for o, t in bgi_inject.strings(data) if t == "こんにちは。")
+    new = bgi_inject.inject(data, {hello: "你好你好你好"}, encoding="gbk")
+    ni = bgi_bcs.parse(new)
+    assert [r[0] for r in ni["erefs"]] == [r[0] for r in info["erefs"]]
+    assert all(new[ni["base"] + s] == 0 for _, s, _ in ni["erefs"])
+    assert dict(ni["pool"])[ni["refs"][-2][1]] == "静かな夜。".encode("cp932")
+
+
+# ---------------------------------------------------------------- 真實遊戲（設 BGI_GAME_DIR 才跑）
+REAL = os.environ.get("BGI_GAME_DIR")
+
+
+@pytest.mark.skipif(not REAL or not os.path.isdir(REAL), reason="未設定 BGI_GAME_DIR")
+def test_real_game_roundtrip(tmp_path):
+    from pathlib import Path
+    game, work, out = Path(REAL), tmp_path / "work", tmp_path / "out"
+    work.mkdir(), out.mkdir()
+    assert any(cls is BgiEngine for _, cls in engine.detect(game))
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    assert entries
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    assert list(out.iterdir()) == [] and eng.verify(work) == []
+    for f in (work / "orig").iterdir():
+        assert (work / "scripts" / f.name).read_bytes() == f.read_bytes()
+    for arc in game.glob("*.arc"):
+        if arc.stat().st_size < 4 << 20:
+            data = arc.read_bytes()
+            assert bgi_arc.write(bgi_arc.read(data), v1=data.startswith(bgi_arc.V1[0])) == data
