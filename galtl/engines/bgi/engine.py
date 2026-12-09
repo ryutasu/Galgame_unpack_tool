@@ -6,11 +6,15 @@ work_dir 佈局：
     res/               resource() 轉好的預覽檔（PNG / OGG）快取
     bgi.json           遊戲目錄、腳本來源 .arc、全部 .arc 條目索引
     missing.json       上次 inject 時無法編碼而保留原文的條目 {id: 缺字}
+    charmap.json/.tsv  上次 inject 自動產生的借字表（沒缺字就不存在）
+    repack.json        上次 repack 輸出了哪些 .arc / 散檔，verify 據此檢查成品
 
 options：
     encoding  譯文編碼，預設 "cp932"（見 README「中文顯示」）
-    charmap   {"简": "褜", ...} 借字表，編碼前替換；可用 make_charmap() 依譯文產生
-    repack    "loose"（預設，輸出散檔，放進遊戲根目錄即生效）或 "arc"（重建 .arc）
+    charmap   "auto"（預設）：譯文有 encoding 表示不了的字時自動依全部條目產生借字表並套用，
+              表存 work_dir/charmap.json、charmap.tsv，repack 時 charmap.tsv 複製到 out_dir 供字型重製；
+              {"简": "褜", ...} 手動借字表；"off" 不借字（缺字條目保留原文、列進 missing.json）
+    repack    "arc"（預設，重建含被改腳本的 .arc，檔名同原封包，複製進遊戲目錄覆蓋）或 "loose"（只輸出散檔）
     preview   預覽指令對應表，各作不同，沒設就不填 meta 的 voice / bg / sprites：
               {"voice": [["message", 3]], "bg": ["bg"], "sprite": [...], "sprite_clear": ["AllClear"]}
               指令名是腳本裡被引用的函式名字串；["指令", n] 表示參數取指令前第 n 個字串引用
@@ -40,6 +44,13 @@ def _script_body(body: bytes) -> bytes | None:
         except bgi_res.ResError:
             pass
     return None
+
+
+def _store_like(old: bytes, new: bytes) -> bytes:
+    """新腳本照舊檔的形式存：舊檔是 DSC 就用舊檔的 key 壓縮，否則原樣。"""
+    if old.startswith(bgi_res.DSC_MAGIC):
+        return bgi_res.dsc_compress(new, struct.unpack_from("<I", old, 0x10)[0])
+    return new
 
 
 def make_charmap(entries: list[Entry], encoding: str = "cp932") -> dict[str, str]:
@@ -234,7 +245,16 @@ class BgiEngine(Engine):
         work_dir = Path(work_dir)
         (work_dir / "scripts").mkdir(exist_ok=True)
         enc = self.options.get("encoding", "cp932")
-        charmap = str.maketrans(self.options["charmap"]) if self.options.get("charmap") else None
+        cmap = self.options.get("charmap", "auto")
+        for f in ("charmap.json", "charmap.tsv"):
+            (work_dir / f).unlink(missing_ok=True)
+        if cmap == "auto":
+            cmap = {}
+            if any(e.target and bgi_inject.missing(e.target, enc) for e in entries):
+                cmap = make_charmap(entries, enc)
+                (work_dir / "charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
+                (work_dir / "charmap.tsv").write_text(bgi_inject.charmap_table(cmap), encoding="utf-8")
+        charmap = str.maketrans(cmap) if isinstance(cmap, dict) and cmap else None
         tr: dict[str, dict[int, str]] = {}
         missing = {}
         for e in entries:
@@ -254,26 +274,34 @@ class BgiEngine(Engine):
         self.report("回寫完成", 1.0)
 
     def repack(self, work_dir, out_dir):
+        """預設重建含被改腳本的 .arc（檔名同原封包，複製進遊戲目錄覆蓋即可）；repack="loose" 只輸出散檔。
+        被改腳本維持原本的儲存形式（原本 DSC 壓縮就重新壓縮）。輸出清單記在 work_dir/repack.json 供 verify。"""
         work_dir, out_dir = Path(work_dir), Path(out_dir)
         self.report("比對改動", None)
         changed = {f.name: f.read_bytes() for f in (work_dir / "scripts").iterdir()
                    if f.read_bytes() != (work_dir / "orig" / f.name).read_bytes()}
-        if self.options.get("repack", "loose") == "loose":
-            for name, body in changed.items():
-                (out_dir / name).write_bytes(body)
-            self.report("封包完成", 1.0)
-            return
         info = self._info(work_dir)
         game_dir = Path(info["game_dir"])
-        arcs = sorted({info["source"][n] for n in changed if info["source"].get(n)})
-        for n, arc in enumerate(arcs):
-            self.report(f"重建 {arc}", n / len(arcs))
+        loose = self.options.get("repack", "arc") == "loose"
+        record = {"out_dir": str(out_dir), "arcs": {}, "loose": []}
+        arcs: dict[str, list] = {}
+        for n in changed:
+            if not loose and info["source"].get(n):
+                arcs.setdefault(info["source"][n], []).append(n)
+        for k, (arc, names) in enumerate(sorted(arcs.items())):
+            self.report(f"重建 {arc}", k / len(arcs))
             data = (game_dir / arc).read_bytes()
-            entries = [(n, changed.get(n, b)) for n, b in bgi_arc.read(data)]
+            entries = [(n, _store_like(b, changed[n]) if n in names else b) for n, b in bgi_arc.read(data)]
             (out_dir / arc).write_bytes(bgi_arc.write(entries, v1=data.startswith(bgi_arc.V1[0])))
-        for n in changed:  # 本來就是散檔的照舊輸出散檔
-            if not info["source"].get(n):
-                (out_dir / n).write_bytes(changed[n])
+            record["arcs"][arc] = sorted(names)
+        for n, body in changed.items():  # 散檔模式，或本來就是散檔的腳本
+            if loose or not info["source"].get(n):
+                old = game_dir / n
+                (out_dir / n).write_bytes(_store_like(old.read_bytes(), body) if old.is_file() else body)
+                record["loose"].append(n)
+        if (work_dir / "charmap.tsv").exists():  # 自動借字表：給字型重製用
+            (out_dir / "charmap.tsv").write_bytes((work_dir / "charmap.tsv").read_bytes())
+        (work_dir / "repack.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         self.report("封包完成", 1.0)
 
     def verify(self, work_dir):
@@ -291,10 +319,45 @@ class BgiEngine(Engine):
                         problems.append(f"{f.name}: 回寫後代碼區或字串引用位置改變")
             except bgi_bcs.BcsError as e:
                 problems.append(f"{f.name}: {e}")
+        problems += self._verify_repack(Path(work_dir))
         miss = Path(work_dir) / "missing.json"
         if miss.exists():
             for eid, chars in json.loads(miss.read_text(encoding="utf-8")).items():
                 problems.append(f"{eid}: 無法編碼的字 {chars}（已保留原文，請加入借字表）")
+        return problems
+
+    def _verify_repack(self, work_dir):
+        """repack 輸出解回來要等於 scripts/ 的腳本；重建 .arc 裡沒改的條目要與原封包逐位元組相同。"""
+        rec = work_dir / "repack.json"
+        if not rec.exists():
+            return []
+        rec, problems = json.loads(rec.read_text(encoding="utf-8")), []
+        out, game_dir = Path(rec["out_dir"]), Path(self._info(work_dir)["game_dir"])
+
+        def same(name, body):
+            if body.startswith(bgi_res.DSC_MAGIC):
+                body = bgi_res.dsc_decompress(body)
+            return body == (work_dir / "scripts" / name).read_bytes()
+
+        for arc, names in rec["arcs"].items():
+            try:
+                new, old = dict(bgi_arc.read((out / arc).read_bytes())), bgi_arc.read((game_dir / arc).read_bytes())
+            except (OSError, bgi_arc.ArcError, bgi_res.ResError) as e:
+                problems.append(f"{arc}: 重建的封包讀不回來（{e}）")
+                continue
+            if sorted(new) != sorted(n for n, _ in old):
+                problems.append(f"{arc}: 重建後條目清單與原封包不同")
+            for n, b in old:
+                try:
+                    ok = same(n, new.get(n, b"")) if n in names else new.get(n) == b
+                except bgi_res.ResError:
+                    ok = False
+                if not ok:
+                    problems.append(f"{arc}/{n}: 重建後內容與預期不一致")
+        for n in rec["loose"]:
+            f = out / n
+            if not f.is_file() or not same(n, f.read_bytes()):
+                problems.append(f"{n}: 輸出的散檔與回寫結果不一致")
         return problems
 
     def resource(self, work_dir, name):

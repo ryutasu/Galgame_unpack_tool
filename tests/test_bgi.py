@@ -105,12 +105,15 @@ def test_engine_roundtrip(tmp_path):
     by["こんにちは。"].target = "你好"
     eng.inject(work, entries)
     assert eng.verify(work) == []
-    eng.repack(work, out)
-    assert "你好".encode("gbk") + b"\0" in (out / "main").read_bytes()
-
-    BgiEngine({"repack": "arc", "encoding": "gbk"}).repack(work, out)
+    eng.repack(work, out)  # 預設重建 .arc
     packed = dict(bgi_arc.read((out / "data01.arc").read_bytes()))
-    assert packed["main"] == (out / "main").read_bytes() and packed["bg01"] == b"CompressedBG___\x00"
+    assert "你好".encode("gbk") + b"\0" in packed["main"] and packed["bg01"] == b"CompressedBG___\x00"
+    assert eng.verify(work) == []
+    (out / "data01.arc").write_bytes(arc)  # 成品被換掉 → verify 抓得到
+    assert any("data01.arc/main" in p for p in eng.verify(work))
+
+    BgiEngine({"repack": "loose", "encoding": "gbk"}).repack(work, out)
+    assert (out / "main").read_bytes() == packed["main"] and eng.verify(work) == []
     assert (game / "data01.arc").read_bytes() == arc  # 遊戲目錄不動
 
 
@@ -254,6 +257,28 @@ def test_dsc_roundtrip():
         bgi_res.dsc_decompress(packed[:0x230])
 
 
+@pytest.mark.parametrize("data", [b"", b"a", b"ab" * 3000, bytes(range(256)) * 40, make_bcs() * 50])
+def test_dsc_compress(data):
+    packed = bgi_res.dsc_compress(data, key=0xDEADBEEF)
+    assert bgi_res.dsc_decompress(packed) == data
+    assert len(data) < 1000 or len(packed) < len(data) // 2  # 有 LZ 回參
+
+
+def test_repack_keeps_dsc(tmp_path):
+    game, work, out = _game(tmp_path, dsc=True)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    entries[0].target = "改"
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    body = dict(bgi_arc.read((out / "data01.arc").read_bytes()))["main"]
+    old = dict(bgi_arc.read((game / "data01.arc").read_bytes()))["main"]
+    assert body.startswith(bgi_res.DSC_MAGIC) and body[0x10:0x14] == old[0x10:0x14]  # 沿用原 key
+    assert bgi_res.dsc_decompress(body) == (work / "scripts" / "main").read_bytes()
+    assert eng.verify(work) == [] and not (out / "data02.arc").exists()
+
+
 @pytest.mark.parametrize("bpp", [8, 24, 32])
 def test_cbg_roundtrip(bpp):
     w, h = 9, 6
@@ -324,6 +349,18 @@ def test_charmap_missing_and_verify(tmp_path):
     entries = eng.extract(work)
     hello = next(e for e in entries if e.source == "こんにちは。")
     hello.target = "这是简体"
+    eng.inject(work, entries)  # 預設自動借字
+    assert eng.verify(work) == []
+    auto = json.loads((work / "charmap.json").read_text(encoding="utf-8"))
+    assert set(auto) == {"这", "简"}
+    eng.repack(work, out)
+    assert (out / "charmap.tsv").read_text(encoding="utf-8") == bgi_inject.charmap_table(auto)
+    hello.target = "大丈夫"  # 不再缺字 → 舊表移除
+    eng.inject(work, entries)
+    assert not (work / "charmap.json").exists()
+    hello.target = "这是简体"
+
+    eng = BgiEngine({"charmap": "off"})
     eng.inject(work, entries)
     problems = eng.verify(work)
     assert any(hello.id in p and "这" in p and "简" in p for p in problems)
@@ -336,7 +373,7 @@ def test_charmap_missing_and_verify(tmp_path):
     assert eng.verify(work) == []
     eng.repack(work, out)
     borrowed = "这是简体".translate(str.maketrans(cmap)).encode("cp932")
-    assert borrowed + b"\x00" in (out / "main").read_bytes()
+    assert borrowed + b"\x00" in dict(bgi_arc.read((out / "data01.arc").read_bytes()))["main"]
     table = bgi_inject.charmap_table(cmap).splitlines()
     assert table[0].startswith("char\t") and len(table) == 3
     assert json.loads((work / "missing.json").read_text(encoding="utf-8")) == {}
@@ -375,6 +412,13 @@ def test_real_game_roundtrip(tmp_path):
     assert list(out.iterdir()) == [] and eng.verify(work) == []
     for f in (work / "orig").iterdir():
         assert (work / "scripts" / f.name).read_bytes() == f.read_bytes()
+    line = next(e for e in entries if e.meta["role"] == "dialogue")
+    line.target = "测试译文"  # 含 CP932 沒有的字 → 自動借字
+    eng.inject(work, entries)
+    eng.repack(work, out)
+    arc = BgiEngine()._info(work)["source"][line.scene]
+    assert sorted(f.name for f in out.iterdir()) == sorted([arc, "charmap.tsv"])
+    assert eng.verify(work) == []
     for arc in game.glob("*.arc"):
         if arc.stat().st_size < 4 << 20:
             data = arc.read_bytes()
