@@ -14,6 +14,10 @@
 - game_dir 永遠只讀；所有中間產物放 work_dir，所有成品放 out_dir。
 - Entry.id 由引擎決定，同一份遊戲重複 extract 必須得到相同 id（例如「腳本名#偏移」），
   譯文合併（galtl.project.merge）靠它對齊。
+- 內建引擎放 galtl/engines/<名稱>/，在該子套件的 __init__.py 匯入並 @register；
+  engines() / get() / detect() 會自動匯入全部內建引擎，呼叫端不必手動 import。
+- 進度：長時間的步驟呼叫 self.report("階段", 比例)，不必改方法簽名。
+- 預覽：extract 時能抽到的話，在 Entry.meta 填共用鍵（見 galtl.project.Entry），並實作 resource()。
 - 遊戲專屬資料（金鑰、章節表）不寫進引擎程式，走 options（對應原工具的 config_<slug>.json）。
 - verify 至少要做到：不改任何譯文時 extract → inject → repack 產物與原檔一致。
 """
@@ -21,7 +25,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+# progress(階段文字, 完成比例 0.0~1.0；None 表示比例未知)
+Progress = Callable[[str, "float | None"], None]
 
 from .project import Entry
 
@@ -30,8 +37,22 @@ class Engine(ABC):
     name: str = ""          # 唯一識別，例如 "kirikiri"、"bgi"
     title: str = ""         # 顯示名稱，例如 "KiriKiri2 / KAG"
 
-    def __init__(self, options: dict[str, Any] | None = None):
+    def __init__(self, options: dict[str, Any] | None = None, progress: Progress | None = None):
         self.options = options or {}
+        self.progress = progress
+
+    def report(self, stage: str, fraction: float | None = None) -> None:
+        """引擎在 unpack/extract/inject/repack 裡隨時呼叫，回報進度給 GUI；沒人聽就什麼都不做。"""
+        if self.progress:
+            self.progress(stage, fraction)
+
+    def resource(self, work_dir: Path, name: str) -> Path | None:
+        """選用：把預覽用資源名（Entry.meta 的 bg / sprites / voice / textbox 圖）解析成檔案路徑。
+
+        圖片須為 Qt 可讀的 PNG/JPG/BMP，語音須為 OGG/WAV，格式轉換由引擎負責（轉檔放 work_dir）。
+        找不到或不支援回傳 None，GUI 就不顯示該資源。
+        """
+        return None
 
     @classmethod
     @abstractmethod
@@ -66,15 +87,22 @@ def register(cls: type[Engine]) -> type[Engine]:
     return cls
 
 
+def _load_builtin() -> None:
+    from . import engines as builtin  # 延遲匯入：引擎模組本身會 import 這個檔案
+    builtin.load_all()
+
+
 def engines() -> dict[str, type[Engine]]:
+    _load_builtin()
     return dict(_REGISTRY)
 
 
 def get(name: str) -> type[Engine]:
+    _load_builtin()
     return _REGISTRY[name]
 
 
 def detect(game_dir: Path) -> list[tuple[float, type[Engine]]]:
     """回傳所有 score > 0 的引擎，分數高的在前；GUI 取第一個並讓使用者可改選。"""
-    hits = [(cls.detect(Path(game_dir)), cls) for cls in _REGISTRY.values()]
+    hits = [(cls.detect(Path(game_dir)), cls) for cls in engines().values()]
     return sorted((h for h in hits if h[0] > 0), key=lambda h: -h[0])

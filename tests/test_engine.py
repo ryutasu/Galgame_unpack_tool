@@ -77,3 +77,36 @@ def test_register_rules():
         engine.register(type("Nameless", (LinesEngine,), {"name": ""}))
     with pytest.raises(ValueError):
         engine.register(type("Dup", (LinesEngine,), {}))
+
+
+def test_builtin_engines_autoload(tmp_path, monkeypatch):
+    """engines() 會自動匯入 galtl/engines/ 下的子套件，不需呼叫端手動 import。"""
+    import sys
+    import galtl.engines
+
+    pkg = tmp_path / "autoload_demo"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text(
+        "from galtl.engine import _REGISTRY, register\n"
+        "LinesEngine = _REGISTRY['test-lines']\n"
+        "@register\n"
+        "class Demo(LinesEngine):\n"
+        "    name = 'autoload-demo'\n", encoding="utf-8")
+    (tmp_path / "legacy_no_init").mkdir()  # 沒有 __init__.py 的舊腳本目錄不會被匯入
+    monkeypatch.setattr(galtl.engines, "__path__", [*galtl.engines.__path__, str(tmp_path)])
+    monkeypatch.delitem(sys.modules, "galtl.engines.autoload_demo", raising=False)
+    try:
+        assert "autoload-demo" in engine.engines()
+        assert "galtl.engines.legacy_no_init" not in sys.modules
+    finally:
+        engine._REGISTRY.pop("autoload-demo", None)
+
+
+def test_progress_and_resource_defaults(tmp_path):
+    seen = []
+    eng = LinesEngine(progress=lambda stage, frac: seen.append((stage, frac)))
+    eng.report("解包", 0.5)
+    eng.report("掃描")
+    assert seen == [("解包", 0.5), ("掃描", None)]
+    LinesEngine().report("沒人聽也不出錯", 1.0)
+    assert eng.resource(tmp_path, "bg01") is None  # 預設不提供預覽資源

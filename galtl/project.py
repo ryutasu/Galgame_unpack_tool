@@ -5,17 +5,23 @@
     <專案>/
       project.json          # 專案資訊：遊戲目錄、引擎名、引擎 options、格式版本
       text/<scene>.jsonl    # 每個場景一檔，每行一條 Entry，順序 = 遊戲內順序
+      .backup/<UTC 時間>/    # 每次 save 前的上一版，保留最近 BACKUPS 份（自帶 .gitignore，不進 Git）
 
 每行固定鍵序、不轉義非 ASCII，一句改動在 diff 裡就是一行。
 """
 from __future__ import annotations
 
+import csv
 import json
+import shutil
+import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
 FORMAT_VERSION = 1
+BACKUPS = 5
+CSV_COLUMNS = ["id", "scene", "speaker", "source", "target", "status", "note"]
 
 # 條目狀態：untranslated → translated → reviewed；stale = 原文在重新抽取後變了，需要重看
 STATUSES = ("untranslated", "translated", "reviewed", "stale")
@@ -30,7 +36,13 @@ class Entry:
     scene: str = ""         # 場景/腳本名，同時決定存在哪個 text/<scene>.jsonl
     status: str = "untranslated"
     note: str = ""          # 譯者備註
-    meta: dict[str, Any] = field(default_factory=dict)  # 引擎私有資料（偏移、語音檔等），原樣保存
+    meta: dict[str, Any] = field(default_factory=dict)
+    """引擎資料，原樣保存。下列共用鍵供 GUI 預覽，抽不到就不填；值是資源名，交給 Engine.resource() 解析：
+        voice:   str        這句的語音
+        bg:      str        當下的背景
+        sprites: list[str]  當下畫面上的立繪，由後往前
+        textbox: dict       對話框，可含 image（資源名）、rect（[x, y, w, h]，遊戲解析度像素）
+    其餘鍵（偏移、行號等）由各引擎自訂。"""
 
     def __post_init__(self):
         if self.status not in STATUSES:
@@ -55,6 +67,7 @@ class Project:
     entries: list[Entry] = field(default_factory=list)
 
     def save(self) -> None:
+        self._backup()
         text_dir = self.root / "text"
         text_dir.mkdir(parents=True, exist_ok=True)
         meta = {"format": FORMAT_VERSION, "engine": self.engine,
@@ -74,6 +87,54 @@ class Project:
         for old in text_dir.glob("*.jsonl"):
             if old.name not in by_file:
                 old.unlink()
+
+    def _backup(self) -> None:
+        if not (self.root / "project.json").exists():
+            return
+        bak = self.root / ".backup"
+        bak.mkdir(exist_ok=True)
+        (bak / ".gitignore").write_text("*\n", encoding="utf-8")
+        t = time.time_ns()
+        while True:  # 名稱依時間可排序；同一時刻重複儲存就往後推 1ns
+            dest = bak / f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime(t // 10**9))}.{t % 10**9:09d}"
+            if not dest.exists():
+                break
+            t += 1
+        dest.mkdir()
+        shutil.copy2(self.root / "project.json", dest)
+        if (self.root / "text").is_dir():
+            shutil.copytree(self.root / "text", dest / "text")
+        for old in sorted(p for p in bak.iterdir() if p.is_dir())[:-BACKUPS]:
+            shutil.rmtree(old)
+
+    def export_csv(self, path: Path) -> None:
+        """匯出譯文表（UTF-8 BOM，Excel 可直接開）。"""
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.DictWriter(f, CSV_COLUMNS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(asdict(e) for e in self.entries)
+
+    def import_csv(self, path: Path) -> list[str]:
+        """依 id 匯入 target / note / status，只改記憶體，呼叫端再 save()。回傳專案裡找不到的 id。
+
+        status 欄空白或不合法時：有譯文 → translated，沒有 → untranslated。原文欄位不匯入。
+        """
+        by_id = {e.id: e for e in self.entries}
+        unknown = []
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            r = csv.DictReader(f)
+            if not r.fieldnames or "id" not in r.fieldnames or "target" not in r.fieldnames:
+                raise ValueError(f"{path}: CSV 至少要有 id 與 target 欄")
+            for row in r:
+                e = by_id.get(row["id"])
+                if e is None:
+                    unknown.append(row["id"])
+                    continue
+                e.target = row["target"] or ""
+                e.note = row.get("note") or e.note
+                st = row.get("status")
+                e.status = st if st in STATUSES else ("translated" if e.target else "untranslated")
+        return unknown
 
     @classmethod
     def load(cls, root: Path) -> Project:
