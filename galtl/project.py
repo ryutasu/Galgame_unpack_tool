@@ -41,7 +41,9 @@ class Entry:
     """引擎資料，原樣保存。下列共用鍵供 GUI 預覽，抽不到就不填；值是資源名，交給 Engine.resource() 解析：
         voice:   str        這句的語音
         bg:      str        當下的背景
-        sprites: list[str]  當下畫面上的立繪，由後往前
+        sprites: list       當下畫面上的立繪，由後往前；每項是資源名字串，或 {"name", "x", "y"}
+                            （x、y 為立繪左上角，遊戲解析度像素）；沒座標時由 GUI 自動排
+        screen:  [w, h]     遊戲解析度，textbox.rect 與 sprites 座標都用這個座標系；引擎知道就填
         textbox: dict       對話框，可含 image（資源名）、rect（[x, y, w, h]，遊戲解析度像素）
     其餘鍵（偏移、行號等）由各引擎自訂。"""
 

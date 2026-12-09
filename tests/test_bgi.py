@@ -410,3 +410,27 @@ def test_stand_in_extract(tmp_path):
     by = {e.source: e for e in eng.extract(work)}
     assert by["こんにちは。"].meta["sprites"] == ["YZ0_020_0_0"]
     assert "sprites" not in by["静かな夜。"].meta
+
+
+def test_stand_positions(tmp_path):
+    seq = ["YZ", "0", "2", "0", "", "", "left", "中", "stand", "", "", "こんにちは。", "message",
+           "MN", "1", "0", "0", "", "", "", "", "stand", "", "", "静かな夜。", "message"]
+    game, work = tmp_path / "game", tmp_path / "work"
+    game.mkdir(), work.mkdir()
+    sprite = cbg_compress(4, 6, 32, _pixels(4, 6, 4))
+    raw = struct.pack("<HHI", 2, 3, 24) + bytes(8) + _pixels(2, 3, 3)
+    (game / "data01.arc").write_bytes(bgi_arc.write([("s1", bcs_of(seq))]))
+    (game / "data02.arc").write_bytes(bgi_arc.write([("yz0_020_0_0", sprite), ("mn1_000_0_0", dsc_compress(raw))]))
+    stand = {"cmd": "stand", "args": 8, "name": "{0}{1}_{4}{2}{3}_{5}_{7}", "exit_if_empty": 1,
+             "clear_if_empty": 0, "map": {"7": {"中": "0"}}, "default": {"4": "0", "5": "0", "7": "0"},
+             "keep": [6], "x": {"arg": 6, "offsets": {"left": -3, "center": 0}}}
+    eng = BgiEngine({"preview": {"stand": stand, "screen": [10, 5]}})
+    eng.unpack(game, work)
+    by = {e.source: e for e in eng.extract(work)}
+    assert by["こんにちは。"].meta["sprites"] == [{"name": "YZ0_020_0_0", "x": 0, "y": -1}]
+    assert by["こんにちは。"].meta["screen"] == [10, 5]
+    # MN 沒給位置 → 中央；尺寸從 DSC 包著的原始位圖讀
+    assert by["静かな夜。"].meta["sprites"][1] == {"name": "MN1_000_0_0", "x": 4, "y": 2}
+    # 沒設 screen → 退回純檔名
+    plain = BgiEngine({"preview": {"stand": stand}}).extract(work)
+    assert next(e for e in plain if e.source == "こんにちは。").meta["sprites"] == ["YZ0_020_0_0"]
