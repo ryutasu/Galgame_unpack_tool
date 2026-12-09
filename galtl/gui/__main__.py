@@ -1,6 +1,9 @@
 import multiprocessing
+import os
 import sys
 
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication
 
 from . import theme
@@ -29,6 +32,11 @@ def self_test() -> int:
 
 
 def main() -> int:
+    # 高 DPI：照系統縮放比例原樣放大（150% 就是 1.5 倍，不四捨五入成 2 倍）
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    scale = float(QSettings("galtl", "gui").value("ui_scale", 1.0))  # 檢視 → 介面縮放，重開生效
+    if scale != 1.0 and "QT_SCALE_FACTOR" not in os.environ:
+        os.environ["QT_SCALE_FACTOR"] = str(scale)
     app = QApplication(sys.argv)
     if "--self-test" in sys.argv:
         return self_test()
