@@ -38,7 +38,7 @@
 - **游戏相关数据一律不进脚本**：能从事物文件推的现推（文件名、顺序、跳转目标），
   推不出的放同目录的 `config_<slug>.json`，用 `--config` 传入。
   现有的：`majiro/config_3tsunosaimin.json`（章节顺序/函数哈希）、
-  `bgi/config_soushinjutsu.json`（命名约定/脚本注释）、`bgi/config_houkago.json`、
+  `bgi/config_*.json`（GUI 选用的游戏名与备注）、
   `kirikiri/key_saiminnikki.json`（密钥表）、`lcse/config_daisaimin.json`（脚本注释）、
   `med/config_saiminz.json`（Fudegaki 密钥）。
 - **产物文件名一律 ASCII**，游戏名、章节名这类中文（日文）只出现在文件内容里：
