@@ -73,7 +73,7 @@ class KiriKiriEngine(Engine):
         game_dir, work_dir = Path(game_dir), Path(work_dir)
         orig = work_dir / 'orig'
         shutil.rmtree(orig, ignore_errors=True)
-        scripts, arcs = {}, []
+        scripts, arcs, by_base = {}, [], {}
         arc_list = _archives(game_dir, self.options.get('archives'))
         for i, arc in enumerate(arc_list):
             self.report('解包 ' + arc.name, i / len(arc_list))
@@ -82,10 +82,12 @@ class KiriKiriEngine(Engine):
                 for e in a.entries:
                     if not e.name.lower().endswith('.ks') or e.encrypted:
                         continue
-                    p = xp3._safe_join(str(orig), e.name)
+                    # 吉里吉里按檔名找檔：patch 裡平放的 first.ks 覆蓋 data.xp3 的 scenario/first.ks，沿用原路徑當 key
+                    key = by_base.setdefault(e.name.rsplit('/', 1)[-1].lower(), e.name)
+                    p = xp3._safe_join(str(orig), key)
                     Path(p).parent.mkdir(parents=True, exist_ok=True)
                     Path(p).write_bytes(a.read(e))
-                    scripts[e.name] = arc.name     # 後面的封包覆蓋前面的
+                    scripts[key] = arc.name     # 後面的封包覆蓋前面的
         state = {'game_dir': str(game_dir), 'archives': arcs, 'scripts': scripts}
         (work_dir / 'kirikiri.json').write_text(
             json.dumps(state, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -103,11 +105,16 @@ class KiriKiriEngine(Engine):
             self.report('抽取文本', i / len(names))
             text, _ = ks.decode((work_dir / 'orig' / name).read_bytes())
             scene = name.rsplit('/', 1)[-1][:-3]
-            for u in ks.units(text, rules):
-                out.append(Entry(f'{name}#{u.line + 1}', u.text, speaker=u.speaker, scene=scene,
+            for seq, u in enumerate(ks.units(text, rules)):
+                # id 用檔內序號而非行號：腳本行數變動時 id 不變
+                out.append(Entry(f'{name}#{seq}', u.text, speaker=u.speaker, scene=scene,
                                  meta={'file': name, 'line': u.line, 'kind': u.kind, **u.meta}))
         self.report('抽取文本', 1.0)
         return out
+
+    def legacy_ids(self, work_dir) -> dict[str, str]:
+        """一次性遷移：舊版 id（包內路徑#行號，1 起算）→ 新版 id（包內路徑#序號）。"""
+        return {f"{e.meta['file']}#{e.meta['line'] + 1}": e.id for e in self.extract(work_dir)}
 
     def inject(self, work_dir, entries):
         work_dir = Path(work_dir)

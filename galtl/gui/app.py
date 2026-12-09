@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QToolBar, QVBoxLayout, QWidget, QSizePolicy,
 )
 
-from galtl import engine
+from galtl import engine, settings
 from galtl.project import Entry, Project, merge
 
 from . import theme
@@ -113,13 +113,22 @@ def _files(root: Path, skip=()) -> list[Path]:
                   if p.is_file() and p.relative_to(root).parts[0] not in skip)
 
 
-def apply_to_game(out: Path, game: Path, backup: Path) -> tuple[list[str], list[str]]:
+def excluded(rel: str, patterns) -> bool:
+    return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.split("/")[0], pat) for pat in patterns)
+
+
+def game_outputs(out: Path, extras=()) -> list[Path]:
+    """成品資料夾裡要放進遊戲的檔案（去掉引擎標示的 out_extras，如借字表）。"""
+    return [r for r in (_files(out) if out.is_dir() else []) if not excluded(r.as_posix(), extras)]
+
+
+def apply_to_game(out: Path, game: Path, backup: Path, extras=()) -> tuple[list[str], list[str]]:
     """把成品複製進遊戲資料夾。會被覆蓋的原檔先備份到 backup（只在第一次備份，之後保留最初的原檔）。
 
     回傳 (複製的檔案, 其中遊戲原本沒有的檔案)。先全部備份完才開始覆蓋。
     """
     out, game, backup = Path(out), Path(game), Path(backup)
-    files = _files(out) if out.is_dir() else []
+    files = game_outputs(out, extras)
     if not files:
         raise ValueError("成品資料夾是空的，請先打包。")
     if not game.is_dir():
@@ -179,11 +188,7 @@ class Cancelled(Exception):
     pass
 
 
-def excluded(rel: str, patterns) -> bool:
-    return any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(rel.split("/")[0], pat) for pat in patterns)
-
-
-def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet) -> int:
+def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=()) -> int:
     """把遊戲資料夾完整複製到 dest，再以成品覆蓋同名檔，得到可直接執行的漢化版。
 
     dest 裡既有的檔案只會被同名檔覆蓋，其他一律不動。回傳複製的位元組數。
@@ -195,7 +200,7 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet) -> i
     if dest == game or game in dest.parents:
         raise ValueError("輸出位置不能是遊戲資料夾或它裡面的資料夾。")
     jobs = {r.as_posix(): game / r for r in _files(game) if not excluded(r.as_posix(), exclude)}
-    jobs.update({r.as_posix(): out / r for r in (_files(out) if out.is_dir() else [])})  # 成品優先
+    jobs.update({r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
     total = sum(src.stat().st_size for src in jobs.values()) or 1
     done = 0
     for rel, src in sorted(jobs.items()):
@@ -269,14 +274,9 @@ class EntryModel(QAbstractTableModel):
         return self.set_target(self.rows[index.row()], value)
 
     def set_target(self, e: Entry, target: str) -> bool:
-        if target == e.target:
+        if not e.set_target(target, settings.user_name()):  # 同時記下譯者與時間
             return False
-        e.target = target
-        e.status = "translated" if target else "untranslated"
-        try:
-            r = self.rows.index(e)
-        except ValueError:
-            r = -1
+        r = next((i for i, x in enumerate(self.rows) if x is e), -1)  # 不用 index()：dataclass 會比內容
         if r >= 0:
             self.dataChanged.emit(self.index(r, 0), self.index(r, COL_STATUS))
         self.edited.emit()
@@ -1028,7 +1028,8 @@ class MainWindow(QMainWindow):
         p = self.project
         out = p.root / "out"
         try:
-            files = [f.as_posix() for f in _files(out)] if out.is_dir() else []
+            extras = engine.get(p.engine).out_extras
+            files = [f.as_posix() for f in game_outputs(out, extras)]
             if not files:
                 raise ValueError("還沒有打包成品，請先按「打包輸出」。")
             ok = QMessageBox.question(
@@ -1038,7 +1039,7 @@ class MainWindow(QMainWindow):
                 + "\n".join(files[:15]) + ("\n…" if len(files) > 15 else ""))
             if ok != QMessageBox.Yes:
                 return None
-            copied, added = apply_to_game(out, Path(p.game_dir), self.game_backup())
+            copied, added = apply_to_game(out, Path(p.game_dir), self.game_backup(), extras)
         except (OSError, ValueError) as err:
             QMessageBox.critical(self, "套用失敗", f"{err}\n遊戲資料夾裡已覆蓋的檔案，原檔都在 {self.game_backup()}。")
             return None
@@ -1195,7 +1196,8 @@ class MainWindow(QMainWindow):
     def export_game(self, dest=None):
         """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。"""
         p = self.project
-        exclude = p.options.get(EXCLUDE_KEY, getattr(engine.get(p.engine), "export_exclude", []))
+        cls = engine.get(p.engine)
+        exclude = list(p.options.get(EXCLUDE_KEY, cls.export_exclude))
         if dest is None:
             dest = QFileDialog.getExistingDirectory(self, "選擇輸出位置（建議空資料夾）")
             if not dest:
@@ -1223,7 +1225,7 @@ class MainWindow(QMainWindow):
 
         return self.run_task(
             "輸出完整遊戲",
-            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step), done,
+            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras), done,
             cancel_text="取消",
             on_cancel=lambda: QMessageBox.information(
                 self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))

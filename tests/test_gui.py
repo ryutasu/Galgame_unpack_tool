@@ -337,8 +337,10 @@ def test_export_full_game(tmp_path):
     (game / "save" / "s1.sav").write_bytes(b"save")
     (out / "data.arc").write_bytes(b"patched")
     (dest / "mine.txt").write_bytes(b"keep me")
+    (out / "charmap.tsv").write_bytes(b"not a game file")
     steps = []
-    n = export_game(game, out, dest, ["save"], lambda *a: steps.append(a))
+    n = export_game(game, out, dest, ["save"], lambda *a: steps.append(a), extras=["*.tsv"])
+    assert not (dest / "charmap.tsv").exists()
     assert (dest / "data.arc").read_bytes() == b"patched" and (dest / "game.exe").read_bytes() == b"exe"
     assert not (dest / "save").exists() and (dest / "mine.txt").read_bytes() == b"keep me"
     assert (game / "data.arc").read_bytes() == b"original"  # 原遊戲不動
