@@ -9,10 +9,10 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QAction, QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QFileDialog, QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
-    QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QButtonGroup, QFileDialog, QFontComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton,
+    QScrollArea, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import theme
@@ -210,14 +210,33 @@ class PreviewPanel(QWidget):
         form.addRow("文字區域 x／y", _row(self.tx, self.ty))
         form.addRow("文字區域寬", self.tw)
         form.addRow("對話框底圖", _row(self.box_btn, self.box_clear))
-        self.layout_box = QGroupBox("版面")
+        self.layout_box = QWidget()
         self.layout_box.setLayout(form)
+        self.layout_box.hide()  # 預設收起，把空間讓給預覽
+        self.layout_btn = QToolButton(text="版面設定", checkable=True, toolTip="字型、解析度、文字區域")
+        self.layout_btn.toggled.connect(self.layout_box.setVisible)
+
+        # 畫布放進捲動區：「符合視窗」時跟著縮放，「原始大小」時以遊戲解析度 1:1 顯示可捲動
+        self.scroll = QScrollArea(widgetResizable=True, alignment=Qt.AlignCenter, frameShape=QScrollArea.NoFrame)
+        self.scroll.setWidget(self.canvas)
+        self.fit_act = QAction("預覽符合視窗", self, checkable=True, checked=True,
+                               toolTip="關閉時以遊戲原始解析度顯示")
+        self.fit_act.setIconText("符合視窗")
+        self.fit_act.toggled.connect(self.set_fit)
+        self.pop_act = QAction("預覽另開視窗", self, checkable=True, shortcut="F11")
+        self.pop_act.setIconText("另開視窗")
+        self.pop_act.toggled.connect(self.set_popped)
+        self.pop_win: QWidget | None = None
+        for act in (self.fit_act, self.pop_act):
+            b = QToolButton()
+            b.setDefaultAction(act)
+            head.addWidget(b)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
         lay.addLayout(head)
-        lay.addWidget(self.canvas, 1)
-        lay.addWidget(self.status)
+        lay.addWidget(self.scroll, 1)
+        lay.addWidget(_row(self.status, self.layout_btn))
         lay.addWidget(self.layout_box)
 
         self.controls = (self.font_box, self.size, self.lines_box, self.res_w, self.res_h, self.tx, self.ty, self.tw)
@@ -230,6 +249,29 @@ class PreviewPanel(QWidget):
         self.play_btn.clicked.connect(self.play_requested)
         self.settings = dict(self.DEFAULTS)
         self.load_settings(None)
+
+    # ---- 顯示方式 ----
+    def set_fit(self, fit: bool):
+        self.scroll.setWidgetResizable(fit)
+        if fit:
+            self.canvas.setMinimumSize(320, 180)
+            self.canvas.setMaximumSize(16777215, 16777215)
+        else:
+            self.canvas.setFixedSize(*(self.canvas.screen or self.canvas.res))
+
+    def set_popped(self, popped: bool):
+        """把預覽搬到獨立視窗（可放到第二個螢幕、最大化）；關掉視窗就搬回來。"""
+        if popped:
+            self.pop_win = w = _PopWindow(self.pop_act)
+            QVBoxLayout(w).addWidget(self.scroll)
+            w.layout().setContentsMargins(0, 0, 0, 0)
+            w.resize(1280, 760)
+            w.show()
+        elif self.pop_win:
+            self.layout().insertWidget(1, self.scroll, 1)
+            self.pop_win.hide()
+            self.pop_win.deleteLater()
+            self.pop_win = None
 
     # ---- 設定 ----
     def load_settings(self, root: Path | None):
@@ -340,7 +382,22 @@ class PreviewPanel(QWidget):
             self.status.setText(f"{n} 行，上限 {m} 行")
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
+        if not self.fit_act.isChecked():
+            self.set_fit(False)  # 解析度可能變了
         c.update()
+
+
+class _PopWindow(QWidget):
+    def __init__(self, act: QAction):
+        super().__init__(None, Qt.Window)
+        self.act = act
+        self.setWindowTitle("畫面預覽")
+        self.addAction(act)
+
+    def closeEvent(self, e):
+        if self.act.isChecked():
+            self.act.setChecked(False)  # 觸發 set_popped(False) 把畫布搬回去
+        super().closeEvent(e)
 
 
 def _row(*widgets) -> QWidget:

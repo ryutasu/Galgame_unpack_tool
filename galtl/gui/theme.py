@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, Qt
-from PySide6.QtGui import QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
 INK = "#1a1b2e"       # 視窗底色
@@ -56,7 +56,7 @@ QTableCornerButton::section {{ background: {PANEL}; border: none; }}
 QLineEdit, QSpinBox, QComboBox, QFontComboBox, QPlainTextEdit {{
     background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px;
     selection-background-color: {SAKURA_DEEP}; }}
-QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QFontComboBox:focus {{ border-color: {SAKURA}; }}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QFontComboBox:focus, QPlainTextEdit:focus {{ border-color: {SAKURA}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 QComboBox QAbstractItemView {{ background: {PANEL}; border: 1px solid {LINE}; selection-background-color: {RAISED}; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
@@ -92,6 +92,9 @@ _PATHS = {
     "pack": "M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4 M12 11v10",
     "review": "M5 12l5 5 9-10",
     "play": "M8 5v14l11-7z",
+    "copy": "M9 9h11v11H9z M5 15H4V4h11v1",
+    "apply": "M12 3v10 M8 9l4 4 4-4 M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5",
+    "restore": "M4 12a8 8 0 1 0 2.4-5.7 M4 4v5h5",
     "search": "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M20 20l-4-4",
 }
 
@@ -118,4 +121,7 @@ def ui_font(size: int = 10) -> QFont:
 def apply(app) -> None:
     app.setStyle("Fusion")  # Fusion 完整吃 QSS，各平台外觀一致
     app.setFont(ui_font())
+    pal = app.palette()
+    pal.setColor(QPalette.PlaceholderText, QColor(MUTED))  # 譯文框的半透明提示字
+    app.setPalette(pal)
     app.setStyleSheet(QSS)
