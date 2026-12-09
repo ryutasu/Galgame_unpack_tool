@@ -9,6 +9,7 @@
 | [`majiro/`](majiro/) | Majiro，`.mjo`（加解密字节码） | `extract.py`、`mjo_lib.py`、`inspect_mjo.py` | 3つの催眠 |
 | [`kirikiri/`](kirikiri/) | KiriKiri2，加密 `.ks` / `.tjs` | `decrypt_ks.py`、`convert_ks.py`、`key_<slug>.json`（按作登记） | 催眠日記 |
 | [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `bgi_bcs.py`、`verify.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
+| [`qlie/`](qlie/) | QLIE，`GameData/*.pack`（FilePackVer3.0 加密封包）+ CP932 `.s` | `pack.py`、`engine.py`（GUI 引擎 `qlie`） | 放課後催眠倶樂部3 |
 | [`topcat/`](topcat/) | TOPCAT，`.TCT` | `tct_script.py` | 操心術３ |
 | [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，`.SNX` | `lcse.py` | 大催眠 |
 | [`med/`](med/) | DxLib MED（`MDE0`，Fudegaki 加密），无扩展名 | `med.py`、`config_saiminz.json` | サイミンＺ |
@@ -57,5 +58,5 @@
 
 | 后缀 | 说明 | 出现在 |
 |---|---|---|
-| `.s` / `.ks`（未加密） | CP932 文本脚本 | 操心術 外伝、催眠実験、催眠演舞、催眠遊戯、操心術＋、放課後催眠倶樂部3 等 |
+| `.s` / `.ks`（未加密） | CP932 文本脚本 | 操心術 外伝、催眠実験、催眠演舞、催眠遊戯、操心術＋ 等（放課後催眠倶樂部3 的 `.s` 在加密封包內，见 `qlie/`） |
 | `.txt` | 已解包成品 | 操心術２＋ 等 |

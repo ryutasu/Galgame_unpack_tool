@@ -1,0 +1,384 @@
+"""QLIE 引擎：GameData/*.pack（FilePackVer3.0）＋ CP932 明文 .s 腳本。
+
+work_dir 結構：
+    qlie.json            解包記錄（遊戲目錄、各封包 sha1、腳本所在封包、資源索引）
+    orig/<包內路徑>       從封包解出的原始腳本（extract 永遠讀這裡，所以 id 穩定）
+    scripts/<包內路徑>    inject 寫出的腳本（每次從 orig 重算）
+    res/                 resource() 的轉檔快取
+repack 把改過的腳本寫回它們原本所在的封包，以「相對遊戲根目錄」的路徑輸出：
+    out_dir/GameData/<原封包名>.pack   直接覆蓋遊戲裡的同名檔即可
+（QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋機制，所以重建同名封包。）
+
+腳本語法（本引擎看得懂的部分）：
+    ^指令,參數…  \\指令,參數…  @@標籤        指令行（前面可有 Tab）
+    語音,說話人,台詞                       有名字的台詞（語音 none 表示無語音）
+    其他非空行                             旁白；連續幾行算同一句，譯文用換行分行
+    ^select,選項1,選項2…                   選項
+    台詞內的 [n]、[rb,漢字,讀音] 等是行內標籤，譯文照留
+
+options：
+    scripts   要抽取的腳本目錄前綴（不分大小寫），預設 ["senario\\\\", "scenario\\\\"]
+    charmap   借字表 {缺字: 借用 CP932 字}，見 galtl/engines/bgi/CHINESE_DISPLAY.md 與本目錄 README
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+from pathlib import Path
+
+from galtl.engine import Engine, register
+from galtl.engines.bgi import bgi_inject
+from galtl.project import Entry
+
+from . import pack as qpack
+
+DIALOGUE_RE = re.compile(r"^([A-Za-z0-9_]+),([^,]*),(.*)$")
+NAMES_SCENE = "_names"
+SCREEN = [1280, 720]
+POS_ORDER = {"left": 0, "center": 1, "right": 2}
+# ^chara 的參數順序（空參數沿用該角色上次的值）
+CHARA_KEYS = ("mode", "face", "cheek", "n", "pos", "size", "dress")
+CHARA_DEFAULT = {"mode": "通常", "face": "", "cheek": "通常", "n": "1", "pos": "center",
+                 "size": "中", "dress": "制服"}
+
+
+def _sha1(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _is_cmd(line: str) -> bool:
+    s = line.lstrip(" \t")
+    return not s or s[0] in "^\\@" or s.startswith("//")
+
+
+def _find_keys(game_dir: Path) -> tuple[bytes | None, bytes | None]:
+    """key.fkey（DLL/ 或 GameData/ 旁）與 exe 內的遊戲金鑰。"""
+    key_file = next((p.read_bytes() for p in (game_dir / "DLL" / "key.fkey", game_dir / "key.fkey",
+                                               game_dir / "GameData" / "key.fkey") if p.is_file()), None)
+    game_key = None
+    for exe in sorted(game_dir.glob("*.exe")):
+        game_key = qpack.find_game_key(exe)
+        if game_key:
+            break
+    return key_file, game_key
+
+
+def parse(text: str) -> tuple[list[dict], list[str]]:
+    """腳本文字 → (單元, 行)。單元：{kind, line, lines(行號), text, speaker, voice, meta 狀態}。"""
+    lines = text.split("\r\n")
+    units, i = [], 0
+    state = {"bg": None, "voicedir": "", "chars": {}}
+    mem: dict[str, dict] = {}
+
+    def snapshot():
+        snap = {}
+        if state["bg"]:
+            snap["bg"] = state["bg"]
+        chars = sorted(state["chars"].items(), key=lambda kv: POS_ORDER.get(kv[1]["pos"], 1))
+        if chars:
+            snap["sprites"] = ["立ち絵\\" + "_".join([n, c["size"], c["face"], c["cheek"], c["n"], c["mode"],
+                                                      c["dress"]]) for n, c in chars]
+        return snap
+
+    while i < len(lines):
+        line = lines[i]
+        if _is_cmd(line):
+            args = line.strip(" \t").split(",")
+            cmd = args[0]
+            if cmd == "^select":
+                for k, opt in enumerate(args[1:]):
+                    units.append({"kind": "choice", "line": i, "arg": k + 1, "text": opt, "speaker": "",
+                                  "meta": {}})
+            elif cmd in ("^bg0", "^mbg0") and len(args) > 1:
+                bg = (args[-1] if cmd == "^mbg0" else args[1]).split(":")[0]  # "EV01g:キャプチャ" 之類的後綴
+                state["bg"] = "画像\\" + bg if bg else None
+            elif cmd == "^voicedir" and len(args) > 1:
+                state["voicedir"] = args[1].strip('"')
+            elif cmd == "^clear":
+                state["chars"].clear()
+            elif cmd == "^chara":
+                if len(args) == 1:
+                    state["chars"].clear()
+                elif len(args) == 2:
+                    state["chars"].pop(args[1], None)
+                else:
+                    c = mem.setdefault(args[1], dict(CHARA_DEFAULT))
+                    for k, v in zip(CHARA_KEYS, args[2:]):
+                        if v:
+                            c[k] = v
+                    state["chars"][args[1]] = c
+            i += 1
+            continue
+        start, block = i, []
+        while i < len(lines) and not _is_cmd(lines[i]):
+            block.append(lines[i])
+            i += 1
+        m = DIALOGUE_RE.match(block[0])
+        speaker = voice = ""
+        if m:
+            voice, speaker, block[0] = m.group(1), m.group(2), m.group(3)
+        meta = snapshot()
+        if voice and voice.lower() != "none":
+            meta["voice"] = state["voicedir"] + voice
+        units.append({"kind": "dialogue" if m else "narration", "line": start, "count": len(block),
+                      "text": "\n".join(block), "speaker": speaker, "meta": meta})
+    return units, lines
+
+
+def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> bytes:
+    """把譯文寫回腳本。repl 鍵為 "行號" 或 "行號:參數位置"；names 為說話人對照。不改時原樣輸出。"""
+    if not repl and not names:
+        return raw
+    units, lines = parse(raw.decode("cp932"))
+    out = list(lines)
+    # 由後往前替換，前面的行號才不會位移
+    for u in sorted(units, key=lambda u: -u["line"]):
+        i = u["line"]
+        if u["kind"] == "choice":
+            t = repl.get(f"{i}:{u['arg']}")
+            if t is not None:
+                indent = out[i][:len(out[i]) - len(out[i].lstrip(" \t"))]
+                args = out[i].strip(" \t").split(",")
+                args[u["arg"]] = t.replace(",", "，")
+                out[i] = indent + ",".join(args)
+            continue
+        t = repl.get(str(i))
+        new = t.replace(",", "，").split("\n") if t is not None else u["text"].split("\n")
+        if u["kind"] == "dialogue":
+            m = DIALOGUE_RE.match(lines[i])
+            if t is None and m.group(2) not in names:
+                continue
+            new[0] = f"{m.group(1)},{names.get(m.group(2), m.group(2))},{new[0]}"
+        elif t is None:
+            continue
+        # 譯文行首若像指令，會被引擎當指令執行，前面補全形空白
+        new = ["　" + s if _is_cmd(s) else s for s in new]
+        out[i:i + u["count"]] = new
+    return encode("\r\n".join(out))
+
+
+@register
+class QlieEngine(Engine):
+    name = "qlie"
+    title = "QLIE（FilePackVer3.0 .pack）"
+
+    @classmethod
+    def detect(cls, game_dir):
+        packs = sorted(Path(game_dir).glob("GameData/*.pack"))
+        for p in packs[:1]:
+            with open(p, "rb") as f:
+                f.seek(-0x1C, 2)
+                tail = f.read(16)
+            if tail.startswith(b"FilePackVer3.0"):
+                return 0.95
+            if tail.startswith(b"FilePackVer"):
+                return 0.2  # 其他版本：認得但還不支援
+        return 0.0
+
+    def _state(self, work_dir: Path) -> dict:
+        return json.loads((Path(work_dir) / "qlie.json").read_text(encoding="utf-8"))
+
+    def _open(self, game_dir: Path, name: str) -> qpack.Pack:
+        cache = self.__dict__.setdefault("_packs", {})
+        if name not in cache:
+            if "_keys" not in self.__dict__:
+                self._keys = _find_keys(game_dir)
+            cache[name] = qpack.Pack(game_dir / "GameData" / name, *self._keys)
+        return cache[name]
+
+    def unpack(self, game_dir, work_dir):
+        game_dir, work_dir = Path(game_dir), Path(work_dir)
+        prefixes = tuple(p.lower() for p in self.options.get("scripts", ["senario\\", "scenario\\"]))
+        orig = work_dir / "orig"
+        shutil.rmtree(orig, ignore_errors=True)
+        self.__dict__.pop("_packs", None)
+        self.__dict__.pop("_keys", None)
+        packs, scripts, index = [], {}, {}
+        files = sorted(game_dir.glob("GameData/*.pack"))
+        for n, f in enumerate(files):
+            self.report(f"解包 {f.name}", n / len(files))
+            p = self._open(game_dir, f.name)
+            packs.append({"name": f.name, "sha1": _sha1(f)})
+            for i, e in enumerate(p.entries):
+                low = e.name.lower()
+                index[low] = [f.name, i]  # 後面的封包覆蓋前面的
+                if low.endswith(".s") and low.startswith(prefixes):
+                    dst = orig / e.name.replace("\\", "/")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(p.read(e))
+                    scripts[e.name] = f.name
+        if not scripts:
+            raise ValueError("找不到劇本腳本：請在 options.scripts 指定腳本目錄（例如 senario\\）")
+        state = {"game_dir": str(game_dir), "packs": packs, "scripts": scripts, "index": index}
+        (work_dir / "qlie.json").write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.report("解包完成", 1.0)
+
+    def _resolve(self, index: dict, name: str) -> str | None:
+        low = name.lower()
+        for ext in ("", ".png", ".ogg", ".wav", ".bmp", ".jpg"):
+            if low + ext in index:
+                return low + ext
+        return None
+
+    def extract(self, work_dir):
+        work_dir = Path(work_dir)
+        state = self._state(work_dir)
+        index = state["index"]
+        out, names = [], {}
+        scripts = sorted(state["scripts"])
+        for n, name in enumerate(scripts):
+            self.report("抽取文本", n / len(scripts))
+            path = name.replace("\\", "/")
+            scene = path.rsplit("/", 1)[-1][:-2]
+            units, _ = parse((work_dir / "orig" / path).read_bytes().decode("cp932"))
+            for u in units:
+                key = f"{u['line']}:{u['arg']}" if u["kind"] == "choice" else str(u["line"])
+                meta = {"file": name, "key": key, "kind": u["kind"], "screen": SCREEN, **u["meta"]}
+                if "sprites" in meta:
+                    meta["sprites"] = [s for s in (self._sprite(index, s) for s in meta["sprites"]) if s]
+                    if not meta["sprites"]:
+                        del meta["sprites"]
+                if u["speaker"]:
+                    names.setdefault(u["speaker"], len(names))
+                out.append(Entry(f"{path}#{key}", u["text"], speaker=u["speaker"], scene=scene, meta=meta,
+                                 note="選項" if u["kind"] == "choice" else ""))
+        out += [Entry(f"{NAMES_SCENE}#{s}", s, scene=NAMES_SCENE, meta={"kind": "name"},
+                      note="說話人名稱：譯文會套用到所有腳本的名字欄")
+                for s in names]
+        self.report("抽取完成", 1.0)
+        return out
+
+    @staticmethod
+    def _sprite(index: dict, name: str) -> str | None:
+        """^chara 狀態組出的檔名不一定存在（服裝/臉紅沒指定），退而找同角色同表情的任一張。"""
+        if name.lower() + ".png" in index:
+            return name
+        parts = name.lower().split("_")
+        cands = [k for k in index if k.startswith(parts[0] + "_") and k.endswith(".png")]
+        for need in (parts[1:3] + parts[5:6], parts[1:3], parts[:1]):
+            hit = next((k for k in cands if all(p in k.split("_") for p in need)), None)
+            if hit:
+                return hit[:-4]
+        return None
+
+    def _encoder(self):
+        charmap = str.maketrans(self.options["charmap"]) if self.options.get("charmap") else None
+        return (lambda s: (s.translate(charmap) if charmap else s).encode("cp932")), charmap
+
+    def inject(self, work_dir, entries):
+        work_dir = Path(work_dir)
+        state = self._state(work_dir)
+        encode, charmap = self._encoder()
+        repl: dict[str, dict[str, str]] = {}
+        names, missing = {}, {}
+        for e in entries:
+            if not e.target or e.target == e.source:
+                continue
+            lack = bgi_inject.missing(e.target, "cp932", charmap)
+            if lack:
+                missing[e.id] = lack  # 保留原文，verify 會列出
+            elif e.meta.get("kind") == "name":
+                names[e.source] = e.target.replace(",", "，")
+            else:
+                repl.setdefault(e.meta["file"], {})[e.meta["key"]] = e.target
+        dst = work_dir / "scripts"
+        shutil.rmtree(dst, ignore_errors=True)
+        scripts = sorted(state["scripts"])
+        for n, name in enumerate(scripts):
+            self.report(f"回寫 {name}", n / len(scripts))
+            path = name.replace("\\", "/")
+            raw = (work_dir / "orig" / path).read_bytes()
+            (dst / path).parent.mkdir(parents=True, exist_ok=True)
+            (dst / path).write_bytes(apply(raw, repl.get(name, {}), names, encode))
+        (work_dir / "missing.json").write_text(json.dumps(missing, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.report("回寫完成", 1.0)
+
+    def repack(self, work_dir, out_dir):
+        work_dir, out_dir = Path(work_dir), Path(out_dir)
+        state = self._state(work_dir)
+        game_dir = Path(state["game_dir"])
+        changed: dict[str, dict[str, bytes]] = {}
+        for name, pack_name in state["scripts"].items():
+            path = name.replace("\\", "/")
+            new = work_dir / "scripts" / path
+            if new.is_file() and new.read_bytes() != (work_dir / "orig" / path).read_bytes():
+                changed.setdefault(pack_name, {})[name] = new.read_bytes()
+        if not changed:
+            raise ValueError("沒有任何改動的腳本，先 inject")
+        (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
+        for n, (pack_name, repl) in enumerate(sorted(changed.items())):
+            self.report(f"重建 GameData/{pack_name}", n / len(changed))
+            qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)
+        self.report("封包完成", 1.0)
+
+    def verify(self, work_dir):
+        """不改譯文時：腳本回寫與原檔一致；含腳本的封包原樣重建逐位元組一致；改過的腳本加密後讀得回來。"""
+        import tempfile
+        work_dir = Path(work_dir)
+        state = self._state(work_dir)
+        game_dir = Path(state["game_dir"])
+        problems = []
+        encode, _ = self._encoder()
+        sha = {p["name"]: p["sha1"] for p in state["packs"]}
+        for name in state["scripts"]:
+            raw = (work_dir / "orig" / name.replace("\\", "/")).read_bytes()
+            if apply(raw, {"-1": ""}, {}, lambda s: s.encode("cp932")) != raw:
+                problems.append(f"{name}：解析後原樣寫回與原檔不一致")
+        with tempfile.TemporaryDirectory() as tmp:
+            for pack_name in sorted(set(state["scripts"].values())):
+                src = game_dir / "GameData" / pack_name
+                if _sha1(src) != sha.get(pack_name):
+                    problems.append(f"GameData/{pack_name}：遊戲檔在解包後被改過，請重新解包")
+                    continue
+                p = self._open(game_dir, pack_name)
+                out = Path(tmp) / pack_name
+                qpack.write_pack(p, {}, out)
+                if _sha1(out) != sha[pack_name]:
+                    problems.append(f"GameData/{pack_name}：原樣重建後與原檔不一致")
+                repl = {e.name: p.read(e) for e in p.entries if e.name in state["scripts"]}
+                qpack.write_pack(p, repl, out)
+                q = qpack.Pack(out, *self._keys)
+                if any(q.read(e) != repl[e.name] for e in q.entries if e.name in repl):
+                    problems.append(f"GameData/{pack_name}：重新加密寫入的腳本讀回不一致")
+                q.data.release()
+        miss = work_dir / "missing.json"
+        if miss.exists():
+            for eid, chars in json.loads(miss.read_text(encoding="utf-8")).items():
+                problems.append(f"{eid}：無法編碼的字 {chars}（已保留原文，請加入借字表）")
+        return problems
+
+    def resource(self, work_dir, name):
+        if not name:
+            return None
+        work_dir = Path(work_dir)
+        state = self._state(work_dir)
+        key = self._resolve(state["index"], name.replace("/", "\\"))
+        if key is None:
+            return None
+        cache = work_dir / "res"
+        base = key.replace("\\", "_")
+        hit = next(cache.glob(base + "*"), None) if cache.exists() else None
+        if hit:
+            return hit
+        pack_name, i = state["index"][key]
+        try:
+            p = self._open(Path(state["game_dir"]), pack_name)
+            data = p.read(p.entries[i])
+            if data[:4] == b"DPNG":
+                data = qpack.dpng_to_png(data)
+        except (OSError, ValueError, IndexError):
+            return None
+        if not data or data[:4] in (b"abmp", b"BM8W"):  # 動態圖/遮罩不支援
+            return None
+        cache.mkdir(parents=True, exist_ok=True)
+        dst = cache / base
+        tmp = dst.with_name(dst.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(dst)
+        return dst
