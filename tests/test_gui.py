@@ -3,19 +3,24 @@
 import csv
 import os
 import shutil
+import tempfile
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()  # QSettings（字級、介面縮放）不寫到真的使用者設定
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
-from PySide6.QtWidgets import QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from galtl import engine  # noqa: E402
-from galtl.gui.app import COL_TARGET, COL_VOICE, LANG_KEY, MainWindow, OptionsDialog  # noqa: E402
+from galtl.gui.app import (  # noqa: E402
+    COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, apply_to_game, export_game, move_out_added,
+    restore_game,
+)
 from galtl.gui.preview import NO_END, NO_START, wrap  # noqa: E402
 from galtl.project import Project  # noqa: E402
 from test_engine import LinesEngine  # noqa: E402  (匯入即註冊 test-lines)
@@ -71,6 +76,12 @@ def open_win(qtbot, tmp_path, cls=LinesEngine):
     return w
 
 
+@pytest.fixture(autouse=True)
+def no_modal(monkeypatch):
+    """測試失敗時收尾關窗會問「要先儲存嗎」，offscreen 沒人按就卡死；預設回答不存。"""
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Discard)
+
+
 @pytest.fixture
 def win(qtbot, tmp_path):
     return open_win(qtbot, tmp_path)
@@ -98,14 +109,14 @@ def test_create_and_filter(win):
 
 def test_edit_autosave_and_pack(win, qtbot, monkeypatch):
     root = win.project.root
-    assert win.model.setData(win.model.index(0, COL_TARGET), "早安↵第二行")
+    assert win.model.setData(win.model.index(0, COL_TARGET), "早安\n第二行")
     assert win.project.entries[0].status == "translated" and win.isWindowModified()
     assert win.scenes.item(0).data(Qt.UserRole + 1) == (1, 3)
     qtbot.waitUntil(lambda: Project.load(root).entries[0].target == "早安\n第二行", timeout=3000)
     assert not win.isWindowModified()
 
     shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a: shown.append(a[2]))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
     win.pack_act.trigger()
     qtbot.waitUntil(lambda: bool(shown), timeout=5000)
     assert "校驗通過" in shown[0]
@@ -248,3 +259,94 @@ def test_presets_passed_to_new_project(qtbot, tmp_path, monkeypatch):
     w.ask_game()
     qtbot.waitUntil(lambda: w.project is not None, timeout=5000)
     assert w.project.options == {"k": 1}
+
+
+def test_editor_enter_commits_and_moves_next(win, qtbot):
+    win.table.selectRow(0)
+    ed = win.editor.target
+    assert ed.placeholderText() and win.editor.source.isReadOnly()
+    assert win.editor.source.toPlainText() == win.model.rows[0].source
+    ed.setFocus()
+    ed.insertPlainText("早安")  # QTest 打不了非 ASCII 字
+    qtbot.keyClick(ed, Qt.Key_Return, Qt.ShiftModifier)  # Shift+Enter 換行
+    ed.insertPlainText("第二行")
+    qtbot.keyClick(ed, Qt.Key_Return)                     # Enter 存入並跳下一句
+    assert win.model.rows[0].target == "早安\n第二行"
+    assert win.table.currentIndex().row() == 1 and ed.toPlainText() == ""
+    ed.insertPlainText("再見")
+    win.table.selectRow(0)                                # 沒按 Enter 直接換句也不會丟字
+    assert win.model.rows[1].target == "再見"
+    assert not win.model.flags(win.model.index(0, COL_TARGET)) & Qt.ItemIsEditable
+
+
+def test_copy_source_and_zoom(win):
+    win.table.selectRow(1)
+    win.copy_source()
+    assert QApplication.clipboard().text() == win.model.rows[1].source
+    pt = win.text_pt
+    win.zoom_text(2)
+    assert win.text_pt == pt + 2 and "pt" in win.table.styleSheet()
+    assert MainWindow().text_pt == pt + 2  # 重開還記得
+    win.zoom_text(0)
+    assert win.text_pt == pt
+
+
+def test_preview_fit_and_popout(win, qtbot):
+    pv = win.preview
+    pv.fit_act.setChecked(False)
+    assert pv.canvas.size().toTuple() == tuple(pv.canvas.res)
+    pv.fit_act.setChecked(True)
+    pv.pop_act.setChecked(True)
+    assert pv.pop_win is not None and pv.scroll.window() is pv.pop_win
+    pv.pop_win.close()  # 關視窗就搬回主畫面
+    assert not pv.pop_act.isChecked() and pv.scroll.window() is win
+
+
+def test_apply_and_restore_game(tmp_path):
+    out, game, bak = tmp_path / "out", tmp_path / "game", tmp_path / "proj" / "game_backup"
+    (out / "sub").mkdir(parents=True)
+    game.mkdir()
+    (game / "data.arc").write_bytes(b"original")
+    (game / "keep.txt").write_bytes(b"untouched")
+    (out / "data.arc").write_bytes(b"patched")
+    (out / "sub" / "new.bin").write_bytes(b"new")
+
+    copied, added = apply_to_game(out, game, bak)
+    assert sorted(copied) == ["data.arc", "sub/new.bin"] and added == ["sub/new.bin"]
+    assert (game / "data.arc").read_bytes() == b"patched" and (bak / "data.arc").read_bytes() == b"original"
+    (out / "data.arc").write_bytes(b"patched2")
+    apply_to_game(out, game, bak)  # 再套用一次：備份仍是最初的原檔
+    assert (bak / "data.arc").read_bytes() == b"original" and not (bak / "sub").exists()
+
+    restored, still = restore_game(game, bak)
+    assert restored == ["data.arc"] and still == ["sub/new.bin"]
+    assert (game / "data.arc").read_bytes() == b"original" and (game / "keep.txt").read_bytes() == b"untouched"
+    dest = move_out_added(game, bak, still)
+    assert not (game / "sub" / "new.bin").exists() and (dest / "sub" / "new.bin").read_bytes() == b"new"
+    assert restore_game(game, bak)[0] == ["data.arc"]  # 移出去的檔案不會被當成原檔還原
+    with pytest.raises(ValueError):
+        apply_to_game(tmp_path / "empty", game, bak)
+
+
+def test_export_full_game(tmp_path):
+    game, out, dest = tmp_path / "game", tmp_path / "out", tmp_path / "dest"
+    for d in (game / "save", out, dest):
+        d.mkdir(parents=True)
+    (game / "data.arc").write_bytes(b"original")
+    (game / "game.exe").write_bytes(b"exe")
+    (game / "save" / "s1.sav").write_bytes(b"save")
+    (out / "data.arc").write_bytes(b"patched")
+    (dest / "mine.txt").write_bytes(b"keep me")
+    steps = []
+    n = export_game(game, out, dest, ["save"], lambda *a: steps.append(a))
+    assert (dest / "data.arc").read_bytes() == b"patched" and (dest / "game.exe").read_bytes() == b"exe"
+    assert not (dest / "save").exists() and (dest / "mine.txt").read_bytes() == b"keep me"
+    assert (game / "data.arc").read_bytes() == b"original"  # 原遊戲不動
+    assert n == len(b"patched") + len(b"exe") and steps[-1][1] == 1.0
+    with pytest.raises(ValueError):
+        export_game(game, out, game / "sub", [])
+
+    def cancel(*_):
+        raise Cancelled
+    with pytest.raises(Cancelled):
+        export_game(game, out, tmp_path / "dest2", [], cancel)
