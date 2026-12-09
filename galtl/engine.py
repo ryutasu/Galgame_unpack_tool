@@ -16,6 +16,8 @@
   譯文合併（galtl.project.merge）靠它對齊。
 - 內建引擎放 galtl/engines/<名稱>/，在該子套件的 __init__.py 匯入並 @register；
   engines() / get() / detect() 會自動匯入全部內建引擎，呼叫端不必手動 import。
+- 進度：長時間的步驟呼叫 self.report("階段", 比例)，不必改方法簽名。
+- 預覽：extract 時能抽到的話，在 Entry.meta 填共用鍵（見 galtl.project.Entry），並實作 resource()。
 - 遊戲專屬資料（金鑰、章節表）不寫進引擎程式，走 options（對應原工具的 config_<slug>.json）。
 - verify 至少要做到：不改任何譯文時 extract → inject → repack 產物與原檔一致。
 """
@@ -23,7 +25,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+# progress(階段文字, 完成比例 0.0~1.0；None 表示比例未知)
+Progress = Callable[[str, "float | None"], None]
 
 from .project import Entry
 
@@ -32,8 +37,22 @@ class Engine(ABC):
     name: str = ""          # 唯一識別，例如 "kirikiri"、"bgi"
     title: str = ""         # 顯示名稱，例如 "KiriKiri2 / KAG"
 
-    def __init__(self, options: dict[str, Any] | None = None):
+    def __init__(self, options: dict[str, Any] | None = None, progress: Progress | None = None):
         self.options = options or {}
+        self.progress = progress
+
+    def report(self, stage: str, fraction: float | None = None) -> None:
+        """引擎在 unpack/extract/inject/repack 裡隨時呼叫，回報進度給 GUI；沒人聽就什麼都不做。"""
+        if self.progress:
+            self.progress(stage, fraction)
+
+    def resource(self, work_dir: Path, name: str) -> Path | None:
+        """選用：把預覽用資源名（Entry.meta 的 bg / sprites / voice / textbox 圖）解析成檔案路徑。
+
+        圖片須為 Qt 可讀的 PNG/JPG/BMP，語音須為 OGG/WAV，格式轉換由引擎負責（轉檔放 work_dir）。
+        找不到或不支援回傳 None，GUI 就不顯示該資源。
+        """
+        return None
 
     @classmethod
     @abstractmethod

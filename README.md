@@ -28,6 +28,11 @@ verify 要能證明「不改譯文時往返結果與原檔一致」。
 ```
 <專案>/project.json          {"format": 1, "engine": "bgi", "game_dir": "...", "options": {...}}
 <專案>/text/<場景>.jsonl      每行一條：id, source, target, speaker, scene, status, note, meta
+<專案>/.backup/<時間>/         save 前的上一版
 ```
+
+`Entry.meta` 的共用鍵 `voice`、`bg`、`sprites`、`textbox` 供 GUI 預覽，資源名由 `Engine.resource()` 轉成檔案；
+其餘鍵由引擎自訂。每次 `save()` 會把上一版留在 `.backup/`（最近 5 份，不進 Git）；
+`export_csv()` / `import_csv()` 以 id 對應匯出匯入譯文表（UTF-8 BOM，Excel 可開）。
 
 status：`untranslated` → `translated` → `reviewed`；重新抽取後原文變了的條目會標 `stale`。
