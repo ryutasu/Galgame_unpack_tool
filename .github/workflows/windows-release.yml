@@ -20,8 +20,9 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name GalgameTL
           --collect-submodules galtl --collect-data galtl
+          --collect-submodules fontTools
           packaging/galtl_gui.py
-      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體）
+      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型）
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
