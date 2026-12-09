@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:  # 改到打包設定時先在 PR 上驗證能打包
+    paths: [packaging/**, .github/workflows/windows-release.yml, pyproject.toml]
 
 jobs:
   build:
