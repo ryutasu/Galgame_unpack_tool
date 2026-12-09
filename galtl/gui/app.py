@@ -235,11 +235,12 @@ class EntryModel(QAbstractTableModel):
         self.all = entries
         self.filter()
 
-    def filter(self, scene=None, text="", status=None):
+    def filter(self, scene=None, text="", status=None, translator=None):
         self.beginResetModel()
         self.rows = [e for e in self.all
                      if (scene is None or e.scene == scene)
                      and (status is None or e.status == status)
+                     and (translator is None or e.translator == translator)
                      and (not text or text in e.source or text in e.target or text in e.speaker)]
         self.endResetModel()
 
@@ -257,11 +258,13 @@ class EntryModel(QAbstractTableModel):
         e = self.rows[index.row()]
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole):
-            return ["", e.speaker, e.source, e.target, STATUS_TEXT[e.status]][col]
+            return ["", e.speaker, e.source, e.target, status_text(e)][col]
         if role == Qt.DecorationRole and col == COL_VOICE and e.meta.get("voice"):
             return self.play_icon
         if role == Qt.ToolTipRole:
-            return "播放語音" if col == COL_VOICE and e.meta.get("voice") else f"{e.id}\n{e.note}".strip()
+            if col == COL_VOICE and e.meta.get("voice"):
+                return "播放語音"
+            return entry_details(e) if col == COL_STATUS else f"{e.id}\n{e.note}".strip()
         if role == Qt.ForegroundRole and col == COL_STATUS:
             return QColor(theme.STATUS_COLOR[e.status])
         if role == Qt.ForegroundRole and col == COL_SPEAKER:
@@ -288,6 +291,24 @@ class EntryModel(QAbstractTableModel):
         if rows:
             self.dataChanged.emit(self.index(min(rows), COL_STATUS), self.index(max(rows), COL_STATUS))
             self.edited.emit()
+
+
+def status_text(e: Entry) -> str:
+    """狀態欄：狀態、譯者、留言數。"""
+    s = STATUS_TEXT[e.status]
+    if e.translator:
+        s += f"\n{e.translator}"
+    if e.comments:
+        s += f"\n留言 {len(e.comments)}"
+    return s
+
+
+def entry_details(e: Entry) -> str:
+    lines = [e.id]
+    if e.translator or e.updated:
+        lines.append(f"譯者：{e.translator or '（未署名）'}　{e.updated.replace('T', ' ').rstrip('Z')}")
+    lines += [f"{c['author'] or '（未署名）'}：{c['text']}" for c in e.comments]
+    return "\n".join(lines)
 
 
 # ---- 場景清單：名稱、已譯/總數、細進度條 ----
@@ -538,6 +559,12 @@ class EditorPanel(QWidget):
         self.target.setPlaceholderText("在此輸入譯文…（Enter 存入並跳下一句，Shift+Enter 換行）")
         self.next_btn = QPushButton("存入並下一句", objectName="primary", toolTip="Enter")
         self.next_btn.clicked.connect(self.target.commit)
+        # 前後文：同場景的上一句、下一句（原文 → 譯文），可選取複製
+        self.prev_ctx, self.next_ctx, self.comments = (QLabel(objectName="context") for _ in range(3))
+        for w in (self.prev_ctx, self.next_ctx, self.comments):
+            w.setWordWrap(True)
+            w.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.comment_edit = QLineEdit(placeholderText="留言給組員…（Enter 送出）")
         head = QHBoxLayout()
         head.addWidget(QLabel("原文", objectName="h2"))
         head.addWidget(self.info, 1)
@@ -548,9 +575,20 @@ class EditorPanel(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 12)
         lay.addLayout(head)
+        lay.addWidget(self.prev_ctx)
         lay.addWidget(self.source, 2)
+        lay.addWidget(self.next_ctx)
         lay.addLayout(foot)
         lay.addWidget(self.target, 3)
+        lay.addWidget(self.comments)
+        lay.addWidget(self.comment_edit)
+
+    @staticmethod
+    def context(label: str, e: Entry | None) -> str:
+        if e is None:
+            return f"{label}：（無）"
+        who = f"{e.speaker}：" if e.speaker else ""
+        return f"{label}　{who}{e.source}" + (f"\n　　→ {e.target}" if e.target else "")
 
 
 # ---- 主視窗 ----
@@ -576,6 +614,7 @@ class MainWindow(QMainWindow):
         self.status_filter.addItem("全部狀態", None)
         for k, v in STATUS_TEXT.items():
             self.status_filter.addItem(v, k)
+        self.translator_filter = QComboBox(toolTip="依譯者篩選")
         self.model = EntryModel()
         self.table = QTableView()
         self.table.setModel(self.model)
@@ -600,6 +639,7 @@ class MainWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.addWidget(self.search, 1)
         bar.addWidget(self.status_filter)
+        bar.addWidget(self.translator_filter)
         mid = QWidget(objectName="page")
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(12, 12, 12, 0)
@@ -634,6 +674,8 @@ class MainWindow(QMainWindow):
         self.scenes.currentRowChanged.connect(self.apply_filter)
         self.search.textChanged.connect(self.apply_filter)
         self.status_filter.currentIndexChanged.connect(self.apply_filter)
+        self.translator_filter.currentIndexChanged.connect(self.apply_filter)
+        self.editor.comment_edit.returnPressed.connect(self.add_comment)
         self.table.selectionModel().currentRowChanged.connect(self.update_preview)
         self.table.clicked.connect(lambda i: i.column() == COL_VOICE and self.play_voice(i.row()))
         self.preview.play_requested.connect(lambda: self.play_voice())
@@ -649,6 +691,8 @@ class MainWindow(QMainWindow):
         self.model.modelReset.connect(self.refit)
         for w in (self.table.viewport(), self.editor.source, self.editor.target):
             w.installEventFilter(self)  # Ctrl+滾輪調字級
+        self.name_asked = False
+        self.position: dict[int, int] = {}
         self.settings = QSettings("galtl", "gui")
         self.text_pt = int(self.settings.value("text_pt", TEXT_PT))
         self.apply_text_size()
@@ -690,6 +734,12 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act("匯入 CSV", "import", self.import_csv, tip="依 id 匯入譯文表（UTF-8 CSV）")
         act("匯出 CSV", "export", self.export_csv, tip="匯出譯文表，Excel 可直接開啟")
+        collab_menu = self.menuBar().addMenu("協作")
+        act("合併譯文", "merge", self.open_merge, menu=collab_menu,
+            tip="把組員的專案、譯文包或漢化版遊戲合併進本專案")
+        act("匯出譯文包…", "export", lambda: self.export_translations(), menu=collab_menu, toolbar=False,
+            tip="把你的譯文匯出成 .galtr 交給統整者")
+        act("設定我的名稱…", "options", self.ask_user_name, menu=collab_menu, toolbar=False, needs_project=False)
         tb.addSeparator()
         file_menu.addSeparator()
         act("專案設定", "options", self.edit_options, tip="目標語言與引擎選項")
@@ -825,6 +875,7 @@ class MainWindow(QMainWindow):
         self.pixmaps.clear()
         self.loader.request(None, None, None, [])  # 取消上個專案排隊中的圖
         self.editing = None
+        self.position = {id(e): i for i, e in enumerate(p.entries)}  # 找同場景前後句
         self.model.set_entries(p.entries)
         self.fit_speaker_column()
         self.preview.load_settings(p.root)
@@ -839,6 +890,9 @@ class MainWindow(QMainWindow):
         if self.model.rowCount():
             self.table.selectRow(0)
         self.statusBar().showMessage(f"專案：{p.root}　共 {len(p.entries)} 句")
+        if not settings.user_name() and not self.name_asked:
+            self.name_asked = True
+            QTimer.singleShot(0, self.ask_user_name)  # 譯文會記下譯者，第一次開專案先問名字
 
     def edit_options(self):
         dlg = OptionsDialog(self.project.options, self)
@@ -868,11 +922,26 @@ class MainWindow(QMainWindow):
             self.scenes.addItem(item)
         self.scenes.setCurrentRow(row)
         self.scenes.blockSignals(False)
+        self.refresh_translators()
+
+    def refresh_translators(self):
+        f = self.translator_filter
+        cur = f.currentData()
+        names = sorted({e.translator for e in self.project.entries if e.status != "untranslated"})
+        f.blockSignals(True)
+        f.clear()
+        f.addItem("全部譯者", None)
+        for n in names:
+            f.addItem(n or "（未署名）", "=" + n)  # 加前綴：和「全部」的 None 區分，空字串也能選
+        f.setCurrentIndex(max(f.findData(cur), 0))
+        f.blockSignals(False)
 
     def apply_filter(self, *_):
         item = self.scenes.currentItem()
         scene = item.data(Qt.UserRole) if item and self.scenes.currentRow() > 0 else None
-        self.model.filter(scene, self.search.text(), self.status_filter.currentData())
+        who = self.translator_filter.currentData()
+        self.model.filter(scene, self.search.text(), self.status_filter.currentData(),
+                          None if who is None else who[1:])
 
     def selected_rows(self):
         return sorted({i.row() for i in self.table.selectionModel().selectedRows()})
@@ -931,12 +1000,80 @@ class MainWindow(QMainWindow):
     def load_editor(self, e: Entry):
         self.editing = e
         ed = self.editor
-        ed.info.setText(f"{e.speaker or '旁白'}　·　{STATUS_TEXT[e.status]}　·　{e.id}")
+        who = f"　·　{e.translator}" if e.translator else ""
+        ed.info.setText(f"{e.speaker or '旁白'}　·　{STATUS_TEXT[e.status]}{who}　·　{e.id}")
         ed.source.setPlainText(e.source)
+        prev, nxt = self.neighbors(e)
+        ed.prev_ctx.setText(ed.context("上一句", prev))
+        ed.next_ctx.setText(ed.context("下一句", nxt))
+        self.show_comments(e)
         ed.target.blockSignals(True)
         ed.target.setPlainText(e.target)
         ed.target.blockSignals(False)
         ed.target.document().setModified(False)
+
+    def show_comments(self, e: Entry):
+        box = self.editor.comments
+        box.setText("\n".join(f"{c['author'] or '（未署名）'}：{c['text']}" for c in e.comments))
+        box.setVisible(bool(e.comments))
+
+    def neighbors(self, e: Entry) -> tuple[Entry | None, Entry | None]:
+        es, i = self.project.entries, self.position.get(id(e))
+        if i is None:
+            return None, None
+        prev = es[i - 1] if i > 0 and es[i - 1].scene == e.scene else None
+        nxt = es[i + 1] if i + 1 < len(es) and es[i + 1].scene == e.scene else None
+        return prev, nxt
+
+    def add_comment(self):
+        text = self.editor.comment_edit.text().strip()
+        if not text or self.editing is None:
+            return
+        self.editing.add_comment(settings.user_name(), text)
+        self.editor.comment_edit.clear()
+        self.model.layoutChanged.emit()  # 狀態欄的留言數
+        self.show_comments(self.editing)
+        self.mark_dirty()
+
+    # ---- 協作 ----
+    def ask_user_name(self) -> bool:
+        name, ok = QInputDialog.getText(
+            self, "你的名稱", "譯文會記下譯者，方便組員合併。\n請輸入你在組裡的名稱（只存在這台電腦）：",
+            text=settings.user_name())
+        if ok and name.strip():
+            settings.set_user_name(name)
+            self.statusBar().showMessage(f"譯者名稱：{name.strip()}", 4000)
+            return True
+        return False
+
+    def export_translations(self, path=None):
+        if not self.save():
+            return None
+        if not settings.user_name() and not self.ask_user_name():
+            return None
+        user = settings.user_name()
+        if path is None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "匯出譯文包", str(Path.home() / f"{self.project.root.name}_{user}.galtr"), "譯文包 (*.galtr)")
+            if not path:
+                return None
+        n = self.project.export_translations(Path(path), user)
+        QMessageBox.information(self, "匯出譯文包", f"已匯出 {n} 句到：\n{path}\n\n把這個檔案交給統整者合併即可。"
+                                "\n譯文屬機密，請勿上傳到公開空間。")
+        return n
+
+    def open_merge(self):
+        from .merge import MergeDialog
+        if not self.save():
+            return None
+        dlg = MergeDialog(self.project, self)
+        dlg.exec()
+        if dlg.changed:  # 合併直接改了 project.entries，重新整理畫面
+            self.editing = None
+            self.model.set_entries(self.project.entries)
+            self.refresh_scenes()
+            self.apply_filter()
+        return dlg
 
     def commit_draft(self) -> bool:
         """把編輯框內容寫回目前這句；換句、存檔、打包、關窗前都會呼叫，打到一半的字不會丟。"""

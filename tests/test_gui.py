@@ -9,14 +9,15 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp()  # QSettings（字級、介面縮放）不寫到真的使用者設定
+os.environ["GALTL_CONFIG_DIR"] = tempfile.mkdtemp()  # 譯者名稱也一樣
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E402
 
-from galtl import engine  # noqa: E402
+from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
     COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, apply_to_game, export_game, move_out_added,
     restore_game,
@@ -80,6 +81,8 @@ def open_win(qtbot, tmp_path, cls=LinesEngine):
 def no_modal(monkeypatch):
     """測試失敗時收尾關窗會問「要先儲存嗎」，offscreen 沒人按就卡死；預設回答不存。"""
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Discard)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.Ok)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", False))
 
 
 @pytest.fixture
@@ -352,3 +355,90 @@ def test_export_full_game(tmp_path):
         raise Cancelled
     with pytest.raises(Cancelled):
         export_game(game, out, tmp_path / "dest2", [], cancel)
+
+
+def test_translator_name_context_comments_and_filter(win, qtbot, monkeypatch):
+    settings.set_user_name("")
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("小明", True))
+    w2 = MainWindow()
+    qtbot.addWidget(w2)
+    w2.open_project(win.project.root)
+    qtbot.waitUntil(lambda: settings.user_name() == "小明", timeout=2000)  # 第一次開專案就問名字
+
+    w2.table.selectRow(1)
+    ed = w2.editor
+    assert "おはよう" in ed.prev_ctx.text() and "下一句：（無）" == ed.next_ctx.text()  # 同場景前後文
+    ed.target.setFocus()
+    ed.target.insertPlainText("再見")
+    qtbot.keyClick(ed.target, Qt.Key_Return)
+    e = w2.project.entries[1]
+    assert e.translator == "小明" and e.updated
+    assert "小明" in w2.model.data(w2.model.index(1, 4))
+    w2.table.selectRow(1)
+    ed.comment_edit.setText("這句語氣再柔一點")
+    ed.comment_edit.returnPressed.emit()
+    assert e.comments[0]["author"] == "小明" and "留言 1" in w2.model.data(w2.model.index(1, 4))
+    assert not ed.comments.isHidden()
+
+    f = w2.translator_filter
+    w2.refresh_translators()
+    f.setCurrentIndex(f.findData("=小明"))
+    assert [x.id for x in w2.model.rows] == [e.id]
+
+
+def test_export_pack_and_merge_dialog(win, qtbot, tmp_path, monkeypatch):
+    from galtl.gui.merge import MergeDialog
+    settings.set_user_name("統整")
+    main = win.project
+    # 兩位組員：A 翻第 1、2 句，B 翻第 1 句（和 A 不同）、第 3 句
+    others = []
+    for name, texts in (("A", {0: "早安", 1: "再見"}), ("B", {0: "早上好", 2: "我開動了"})):
+        p = Project.load(main.root)
+        for i, t in texts.items():
+            p.entries[i].set_target(t, name)
+        p.entries[1].status = "reviewed" if name == "A" else p.entries[1].status
+        pack = tmp_path / f"{name}.galtr"
+        p.export_translations(pack, name)
+        others.append(pack)
+    assert win.export_translations(tmp_path / "me.galtr") == 0  # 主專案還沒譯文
+
+    dlg = MergeDialog(main, win)
+    qtbot.addWidget(dlg)
+    for pack in others:
+        dlg.add_pack(str(pack))
+    assert dlg.source_list.count() == 2
+    s = dlg.run_merge()
+    assert s.adopted == 2 and len(s.conflicts) == 1
+    assert Project.load(main.root).entries[2].target == "我開動了"  # 直接採用的已存檔
+    assert collab.session_path(main).exists()
+
+    dlg.conflict_list.setCurrentRow(0)
+    assert len(dlg.cand_group.buttons()) == 2
+    dlg.cand_group.button(1).click()
+    assert s.conflicts[0].choice == 1 and dlg.conflict_label(s.conflicts[0]).startswith("✓")
+    dlg.custom.setPlainText("早安呀")
+    assert s.conflicts[0].custom == "早安呀"
+    dlg.reject()  # 關掉：決議進度保留
+    dlg2 = MergeDialog(main, win)
+    qtbot.addWidget(dlg2)
+    assert dlg2.session.conflicts[0].custom == "早安呀"
+    dlg2.apply()
+    assert main.entries[0].target == "早安呀" and main.entries[0].translator == "統整"
+    dlg2.reject()
+    assert not collab.session_path(main).exists()  # 全部處理完就不再接續
+
+
+def test_merge_from_packed_game_in_background(win, qtbot, tmp_path):
+    from galtl.gui.app import build
+    from galtl.gui.merge import MergeDialog
+    other = Project.load(win.project.root)
+    other.entries[0].set_target("早安", "C")
+    out, _ = build(other)
+    shutil.copytree(out, tmp_path / "c_game")
+    dlg = MergeDialog(win.project, win)
+    qtbot.addWidget(dlg)
+    task = dlg.add_game(str(tmp_path / "c_game"), "C")
+    qtbot.waitUntil(lambda: dlg.source_list.count() == 1, timeout=5000)
+    task.wait()
+    assert dlg.run_merge().adopted == 1 and win.project.entries[0].target == "早安"
+    dlg.reject()
