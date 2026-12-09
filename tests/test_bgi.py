@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """BGI 合成資料往返測試（尚未用真實遊戲檔驗證）。"""
 import struct
+
+import pytest
 import unittest
 
 from galtl import engine
@@ -109,3 +111,231 @@ def test_engine_roundtrip(tmp_path):
     packed = dict(bgi_arc.read((out / "data01.arc").read_bytes()))
     assert packed["main"] == (out / "main").read_bytes() and packed["bg01"] == b"CompressedBG___\x00"
     assert (game / "data01.arc").read_bytes() == arc  # 遊戲目錄不動
+
+
+# ---------------------------------------------------------------- 預覽資源 / DSC / 借字
+import heapq  # noqa: E402
+import json  # noqa: E402
+
+from galtl.engines.bgi import bgi_res  # noqa: E402
+from galtl.engines.bgi.engine import make_charmap  # noqa: E402
+
+
+def bcs_of(seq):
+    """依引用順序的字串序列組一個 BCS：每個字串一條 0x03，每 3 條插一條 0x7F 行號。"""
+    strs = ["main.bsb"] + list(dict.fromkeys(seq))
+    code = []
+    for i, _ in enumerate(seq):
+        code += [0x7F, None, i + 1, 0x03, None]
+    code += [0xF9, 0xF4]
+    code_len, offs, pool = len(code) * 4, {}, b""
+    for s in strs:
+        offs[s] = code_len + len(pool)
+        pool += s.encode("cp932") + b"\x00"
+    words, k = [], 0
+    for i, w in enumerate(code):
+        if w is None and code[i - 1] == 0x7F:
+            w = code_len
+        elif w is None:
+            w, k = offs[seq[k]], k + 1
+        words.append(w)
+    return bgi_bcs.MAGIC + struct.pack("<I", 4) + struct.pack(f"<{len(words)}I", *words) + pool
+
+
+def _huff_depths(freq):
+    heap = [(f, i, [s]) for i, (s, f) in enumerate(freq.items()) if f]
+    depth = dict.fromkeys(freq, 0)
+    heapq.heapify(heap)
+    n = len(heap)
+    while len(heap) > 1:
+        a, b = heapq.heappop(heap), heapq.heappop(heap)
+        for s in a[2] + b[2]:
+            depth[s] += 1
+        heapq.heappush(heap, (a[0] + b[0], n, a[2] + b[2]))
+        n += 1
+    return depth
+
+
+def _codes(nodes, root, is_leaf, kids):
+    out, stack = {}, [(root, "")]
+    while stack:
+        n, path = stack.pop()
+        if is_leaf(n):
+            out[is_leaf(n)[1]] = path
+        else:
+            stack += [(kids(n)[0], path + "0"), (kids(n)[1], path + "1")]
+    return out
+
+
+def _pack_bits(bits):
+    bits += "0" * (-len(bits) % 8)
+    return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
+
+
+def dsc_compress(data, key=0x2468ACE1):
+    syms, i = [], 0
+    while i < len(data):
+        best = (0, 0)
+        for dist in range(2, min(i, 4097) + 1):
+            n = 0
+            while n < 257 and i + n < len(data) and data[i + n - dist] == data[i + n]:
+                n += 1
+            best = max(best, (n, dist))
+        if best[0] >= 2:
+            syms.append((256 + best[0] - 2, best[1] - 2))
+            i += best[0]
+        else:
+            syms.append((data[i], None))
+            i += 1
+    freq = dict.fromkeys(range(512), 0)
+    for s, _ in syms:
+        freq[s] += 1
+    depths = _huff_depths(freq)
+    tree = bgi_res.dsc_tree(depths)
+    codes = _codes(tree, 0, lambda n: tree[n] if tree[n][0] == "leaf" else None, lambda n: tree[n])
+    bits = "".join(codes[s] + (format(d, "012b") if d is not None else "") for s, d in syms)
+    ks = bgi_res.key_stream(key)
+    table = bytes((depths[s] + next(ks)) & 0xFF for s in range(512))
+    return bgi_res.DSC_MAGIC + struct.pack("<IIII", key, len(data), len(syms), 0) + table + _pack_bits(bits)
+
+
+def _varint(v):
+    out = bytearray()
+    while True:
+        out.append((v & 0x7F) | (0x80 if v > 0x7F else 0))
+        v >>= 7
+        if not v:
+            return bytes(out)
+
+
+def cbg_compress(w, h, bpp, pixels, key=0x13579BDF):
+    px, stride = bpp // 8, w * bpp // 8
+    res = bytearray(len(pixels))
+    for i in range(len(pixels)):
+        y, xb = divmod(i, stride)
+        left = pixels[i - px] if xb >= px else None
+        up = pixels[i - stride] if y else None
+        avg = (left + up) // 2 if left is not None and up is not None else (left or up or 0)
+        res[i] = (pixels[i] - avg) & 0xFF
+    inter, i, zero = bytearray(), 0, False
+    while i < len(res):
+        j = i
+        while j < len(res) and (res[j] == 0) == zero:
+            j += 1
+        inter += _varint(j - i) + (b"" if zero else res[i:j])
+        i, zero = j, not zero
+    freq = [inter.count(b) for b in range(256)]
+    nodes = bgi_res.cbg_tree(freq)
+    codes = _codes(nodes, len(nodes) - 1, lambda n: (0, n) if n < 256 else None, lambda n: nodes[n][2:])
+    table = b"".join(_varint(f) for f in freq)
+    s = x = 0
+    for b in table:
+        s, x = (s + b) & 0xFF, x ^ b
+    ks = bgi_res.key_stream(key)
+    enc = bytes((b + next(ks)) & 0xFF for b in table)
+    head = bgi_res.CBG_MAGIC + struct.pack("<HHI", w, h, bpp) + bytes(8)
+    head += struct.pack("<IIIBBH", len(inter), key, len(enc), s, x, 1)
+    return head + enc + _pack_bits("".join(codes[b] for b in inter))
+
+
+def _pixels(w, h, px):
+    return bytes((x * 7 + y * 13 + c * 50) % 256 if (x + y) % 5 else 0
+                 for y in range(h) for x in range(w) for c in range(px))
+
+
+def test_dsc_roundtrip():
+    data = make_bcs() * 3 + bytes(range(256))
+    packed = dsc_compress(data)
+    assert len(packed) < len(data) + 0x220
+    assert bgi_res.dsc_decompress(packed) == data
+    assert bgi_res.dsc_decompress(packed, limit=28) == data[:28]
+    with pytest.raises(bgi_res.ResError):
+        bgi_res.dsc_decompress(packed[:0x230])
+
+
+@pytest.mark.parametrize("bpp", [8, 24, 32])
+def test_cbg_roundtrip(bpp):
+    w, h = 9, 6
+    pix = _pixels(w, h, bpp // 8)
+    assert bgi_res.cbg_decode(cbg_compress(w, h, bpp, pix)) == (w, h, bpp, pix)
+
+
+def test_convert_formats():
+    import zlib
+    pix = _pixels(4, 3, 4)
+    ext, body = bgi_res.convert(cbg_compress(4, 3, 32, pix))
+    assert ext == ".png" and body.startswith(b"\x89PNG")
+    # PNG IDAT 還原後是 RGBA（B、R 互換）
+    idat = body[body.index(b"IDAT") + 4:]
+    first = zlib.decompress(idat[:struct.unpack(">I", body[body.index(b"IDAT") - 4:body.index(b"IDAT")])[0]])
+    assert first[1:5] == bytes((pix[2], pix[1], pix[0], pix[3]))
+    raw = struct.pack("<HHI", 4, 3, 24) + bytes(8) + _pixels(4, 3, 3)
+    assert bgi_res.convert(raw)[0] == ".png"
+    assert bgi_res.convert(dsc_compress(raw))[0] == ".png"  # DSC 包著原始位圖
+    bw = struct.pack("<I", 0x40) + b"bw  " + bytes(0x38) + b"OggS\x00rest"
+    assert bgi_res.convert(bw) == (".ogg", b"OggS\x00rest")
+    assert bgi_res.convert(b"unknown data") is None
+
+
+PREVIEW_SEQ = ["bg01", "BgLoad", "ch_a", "CgLoad", "v001", "PlayVoice",
+               "【太郎】", "こんにちは。", "message", "CgClear", "静かな夜。", "message"]
+PREVIEW = {"voice": ["PlayVoice"], "bg": ["BgLoad"], "sprite": ["CgLoad"], "sprite_clear": ["CgClear"]}
+
+
+def _game(tmp_path, dsc=False):
+    game, work, out = (tmp_path / n for n in ("game", "work", "out"))
+    for d in (game, work, out):
+        d.mkdir()
+    script = bcs_of(PREVIEW_SEQ)
+    bg = cbg_compress(8, 4, 24, _pixels(8, 4, 3))
+    voice = struct.pack("<I", 0x40) + b"bw  " + bytes(0x38) + b"OggS"
+    (game / "data01.arc").write_bytes(bgi_arc.write([("main", dsc_compress(script) if dsc else script)]))
+    (game / "data02.arc").write_bytes(bgi_arc.write([("bg01", bg), ("v001", voice)]))
+    return game, work, out
+
+
+def test_preview_meta_and_resource(tmp_path):
+    game, work, out = _game(tmp_path, dsc=True)
+    log = []
+    eng = BgiEngine({"preview": PREVIEW}, progress=lambda s, f: log.append((s, f)))
+    eng.unpack(game, work)  # 腳本包在 DSC 裡
+    entries = {e.source: e for e in eng.extract(work)}
+    hello, night = entries["こんにちは。"], entries["静かな夜。"]
+    assert hello.meta["voice"] == "v001" and hello.meta["bg"] == "bg01" and hello.meta["sprites"] == ["ch_a"]
+    assert night.meta.get("voice") is None and night.meta.get("sprites") is None and night.meta["bg"] == "bg01"
+    assert "voice" not in {k for e in BgiEngine().extract(work) for k in e.meta}  # 沒設對應表就不填
+    assert eng.resource(work, "bg01").read_bytes().startswith(b"\x89PNG")
+    assert eng.resource(work, "bg01").parent == work / "res"  # 第二次走快取
+    assert eng.resource(work, "v001").suffix == ".ogg"
+    assert eng.resource(work, "nope") is None
+    eng.inject(work, list(entries.values()))
+    eng.repack(work, out)
+    stages = [s for s, _ in log]
+    assert any(s.startswith("解包") for s in stages) and "抽取完成" in stages
+    assert "回寫完成" in stages and "封包完成" in stages
+    assert all(f is None or 0 <= f <= 1 for _, f in log)
+
+
+def test_charmap_missing_and_verify(tmp_path):
+    game, work, out = _game(tmp_path)
+    eng = BgiEngine()
+    eng.unpack(game, work)
+    entries = eng.extract(work)
+    hello = next(e for e in entries if e.source == "こんにちは。")
+    hello.target = "这是简体"
+    eng.inject(work, entries)
+    problems = eng.verify(work)
+    assert any(hello.id in p and "这" in p and "简" in p for p in problems)
+    assert eng.extract(work)  # orig 不受影響
+
+    cmap = make_charmap(entries)
+    assert set(cmap) == {"这", "简"} and not set(cmap.values()) & set("".join(e.source for e in entries))
+    eng = BgiEngine({"charmap": cmap})
+    eng.inject(work, entries)
+    assert eng.verify(work) == []
+    eng.repack(work, out)
+    borrowed = "这是简体".translate(str.maketrans(cmap)).encode("cp932")
+    assert borrowed + b"\x00" in (out / "main").read_bytes()
+    table = bgi_inject.charmap_table(cmap).splitlines()
+    assert table[0].startswith("char\t") and len(table) == 3
+    assert json.loads((work / "missing.json").read_text(encoding="utf-8")) == {}

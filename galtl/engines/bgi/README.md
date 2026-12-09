@@ -243,18 +243,25 @@ _unpacked/
   `meta.role`：`name` / `dialogue` / `other`；`other` 可能是选项、UI，也可能是参数（窗口位置「中」等），确认用途再译。
 - `repack` 默认输出**散文件**：引擎会优先读游戏根目录里的同名文件，直接丢进去就生效，不必重封包。
   `options.repack = "arc"` 时重建整个 `.arc`（未改的条目按原字节保留，改过的脚本以不压缩形式写入）。
-- **未实作**：`DSC FORMAT 1.00` 解压。若 `.arc` 里的脚本是 DSC 压缩的，`unpack` 会报错，
-  先用 GARbro 解出脚本放到游戏根目录。
+- `bgi_res.py`：`DSC FORMAT 1.00` 解压（`.arc` 里压缩的脚本 `unpack` 会自动解开）、
+  `CompressedBG___` v1 与无标头 BGI 位图转 PNG、`bw  ` 语音剥头成 OGG。CompressedBG v2（DCT）未支持。
+  纯 Python，1280×720 的 CBG 约需数秒，`resource()` 转好会缓存在 `work_dir/res/`。
+
+### 预览（`Entry.meta` 的 voice / bg / sprites）
+
+各作的指令名不同，靠 `options.preview` 设定；没设就不填，不猜：
+
+```json
+{"preview": {"voice": ["PlayVoice"], "bg": ["BgLoad"], "sprite": ["CgLoad"], "sprite_clear": ["CgClear"]}}
+```
+
+指令名是脚本里被引用的函式名字串，参数取它前一个字串引用；每句台词记下当时的语音、背景、立绘（由后往前）。
+指令名可以从 `bgi_bcs.py` 产出的 `<脚本>.txt` 引用序列里找。
 
 ### 中文显示
 
-`options.encoding` / `options.charmap`：
-
-1. **CP932 + 借字（默认，免改 exe）**：译文仍用 CP932，CP932 没有的简体字用 `charmap` 换成日文汉字（这→這）。
-   零风险，缺点是字形是日文汉字/繁体。社区的 BGI V1 汉化工具箱走的也是这条路。
-2. **GBK（`encoding="gbk"`）**：要改 exe：`CreateFontA` 的 charset 0x80→0x86，以及引擎自己的
-   Shift-JIS 首字节判断（0x81–0x9F、0xE0–0xFC）要放宽到 0x81–0xFE，否则会断字。每作地址不同，需逆向。
-3. **SJIS 隧道 + 注入 DLL**（如 UniversalInjectorFramework）：把 CP932 没有的字编码到未用的 SJIS 码位，
-   DLL 在绘字 API 处换回真正的字，并可替换字体。不改 exe，但要随补丁发 DLL。
+见 [CHINESE_DISPLAY.md](CHINESE_DISPLAY.md)：方案 A（CP932 借字表，已实作：`make_charmap` 自动产生、
+`inject` 自动套用、`verify` 列出缺字、`charmap_table` 输出字型重制表）与方案 C（SJIS 隧道＋注入 DLL，设计与调查）。
+GBK 改 exe 的做法每作要逆向，不列为主线。
 
 以上全部**尚未用真实游戏验证**（合成数据测试见 `tests/test_bgi.py`）。
