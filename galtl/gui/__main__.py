@@ -1,3 +1,4 @@
+import multiprocessing
 import sys
 
 from PySide6.QtWidgets import QApplication
@@ -6,8 +7,27 @@ from . import theme
 from .app import MainWindow
 
 
+def self_test() -> int:
+    """打包後的冒煙測試：引擎、內附設定檔、預覽子行程、視窗都能起來就回 0。"""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from galtl import engine
+    from .app import engine_names
+
+    names = sorted(engine.engines())
+    presets = {n: list(c.presets()) for n, c in engine.engines().items()}
+    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
+        child = pool.submit(engine_names).result(timeout=120)
+    from PySide6.QtMultimedia import QMediaPlayer  # noqa: F401  確認多媒體模組有打包進去
+    MainWindow().close()
+    print("engines", names, "presets", presets, "child", child)
+    return 0 if names and names == child and any(presets.values()) else 1
+
+
 def main() -> int:
     app = QApplication(sys.argv)
+    if "--self-test" in sys.argv:
+        return self_test()
     app.setApplicationName("Galgame 漢化工作站")
     theme.apply(app)
     win = MainWindow()
@@ -18,4 +38,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()  # PyInstaller 打包後預覽用的子行程需要
     sys.exit(main())

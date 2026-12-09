@@ -23,6 +23,8 @@
 """
 from __future__ import annotations
 
+import json
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Callable
@@ -45,6 +47,20 @@ class Engine(ABC):
         """引擎在 unpack/extract/inject/repack 裡隨時呼叫，回報進度給 GUI；沒人聽就什麼都不做。"""
         if self.progress:
             self.progress(stage, fraction)
+
+    @classmethod
+    def presets(cls) -> dict[str, dict[str, Any]]:
+        """引擎內附的遊戲設定檔 {顯示名: options}，供 GUI 建立專案時選用。
+
+        預設讀引擎套件目錄下的 config_<slug>.json：顯示名取檔內 "games"（以「、」相連），
+        沒有就用 slug；整份 JSON 當 options（引擎只取自己認得的鍵）。
+        """
+        out = {}
+        for f in sorted(Path(sys.modules[cls.__module__].__file__).parent.glob("config_*.json")):
+            data = json.loads(f.read_text(encoding="utf-8"))
+            slug = f.stem[len("config_"):]
+            out[f"{slug}（{'、'.join(data['games'])}）" if data.get("games") else slug] = data
+        return out
 
     def resource(self, work_dir: Path, name: str) -> Path | None:
         """選用：把預覽用資源名（Entry.meta 的 bg / sprites / voice / textbox 圖）解析成檔案路徑。

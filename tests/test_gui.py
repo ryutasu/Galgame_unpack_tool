@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
@@ -36,8 +36,8 @@ class RichEngine(LinesEngine):
 
     def extract(self, work_dir):
         entries = super().extract(work_dir)
-        for e in entries:
-            e.meta = {"voice": "v01.wav", "bg": "bg.png", "sprites": ["girl.png", "missing.png"],
+        for i, e in enumerate(entries):
+            e.meta = {"voice": "v01.wav", "bg": "bg.png" if i == 0 else "bg2.png", "sprites": ["girl.png", "missing.png", {"name": "girl.png", "x": 10, "y": 20}],
                       "textbox": {"rect": [20, 500, 1240, 200]}}
         return entries
 
@@ -54,7 +54,7 @@ def make_game(tmp_path, rich=False):
     if rich:
         (game / "x.rich").touch()
         (game / "res").mkdir()
-        for name, size in (("bg.png", (1280, 720)), ("girl.png", (400, 700))):
+        for name, size in (("bg.png", (800, 600)), ("bg2.png", (800, 600)), ("girl.png", (400, 700))):
             img = QImage(*size, QImage.Format_RGB32)
             img.fill(QColor("#556"))
             img.save(str(game / "res" / name))
@@ -169,7 +169,11 @@ def test_backup_and_csv(win, tmp_path, monkeypatch):
 def test_preview_with_engine_resources_and_voice(qtbot, tmp_path, monkeypatch):
     w = open_win(qtbot, tmp_path, RichEngine)
     c = w.preview.canvas
-    assert c.bg is not None and len(c.sprites) == 1          # 找不到的立繪略過
+    # 圖在背景載入；futures 完成到訊號送達之間有空檔，所以等結果真的進快取
+    qtbot.waitUntil(lambda: not c.loading and "bg2.png" in w.pixmaps, timeout=5000)
+    assert [pos for _, pos in c.sprites] == [None, QPoint(10, 20)] and not c.loading  # 找不到的立繪略過
+    assert w.pixmaps.get("bg2.png") is not None  # 下一句的背景已預載
+    assert c.res == (800, 600) and w.preview.tw.value() < 1060  # 沒設過解析度：照背景尺寸換算版面
     assert c.box_rect.width() == 1240 and w.preview.play_btn.isEnabled()
     assert w.model.data(w.model.index(0, COL_VOICE), Qt.DecorationRole) is not None
 
@@ -184,6 +188,10 @@ def test_preview_with_engine_resources_and_voice(qtbot, tmp_path, monkeypatch):
     w.preview.show_source.setChecked(True)
     assert c.text == "おはよう"
     w.grab()  # 實際跑一次 paintEvent
+    w.project.entries[0].meta["screen"] = [640, 480]  # 引擎給的解析度優先
+    w.update_preview()
+    assert c.screen == (640, 480) and not w.preview.res_w.isEnabled()
+    w.grab()
     w.save()  # 不留未儲存狀態，免得關窗時跳詢問框
 
 
@@ -225,3 +233,18 @@ def test_options_dialog(qtbot):
                            "repack": "arc"}
     d.lang.setCurrentIndex(d.lang.findData("zh-Hans"))
     assert d.options()[LANG_KEY] == "zh-Hans"
+
+
+def test_presets_passed_to_new_project(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(LinesEngine, "presets", classmethod(lambda cls: {"demo": {"k": 1}}))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    game = make_game(tmp_path)
+    monkeypatch.setattr("galtl.gui.app.QFileDialog.getExistingDirectory",
+                        lambda *a: str(game) if "遊戲" in a[1] else str(tmp_path / "proj"))
+    monkeypatch.setattr("galtl.gui.app.engine.detect", lambda d: [(1.0, LinesEngine)])
+    picks = iter([0, 1])  # 第一個引擎、第一個設定檔
+    monkeypatch.setattr("galtl.gui.app.QInputDialog.getItem", lambda *a: (a[3][next(picks)], True))
+    w.ask_game()
+    qtbot.waitUntil(lambda: w.project is not None, timeout=5000)
+    assert w.project.options == {"k": 1}

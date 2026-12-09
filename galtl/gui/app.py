@@ -11,12 +11,16 @@ from __future__ import annotations
 import json
 import shutil
 import time
+import multiprocessing
+import pickle
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractTableModel, QModelIndex, QRect, QSize, Qt, QThread, QTimer, Signal,
+    QAbstractTableModel, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal,
 )
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
@@ -33,6 +37,8 @@ from .preview import PreviewPanel
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
 NL = "↵"  # 表格單行編輯，換行以 ↵ 顯示/輸入
 AUTOSAVE_MS = 3000
+PREFETCH = 5  # 預覽圖預載往後幾句
+PIXMAP_CACHE = 120  # 記憶體裡最多留幾張解碼好的預覽圖（800×600 約 2 MB 一張）
 
 
 # ---- 與引擎往返（不碰 Qt，方便測試）；step(階段, 比例或 None) 同 Engine 的 progress ----
@@ -41,11 +47,12 @@ def _quiet(_stage: str, _fraction=None) -> None:
     pass
 
 
-def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], step=_quiet) -> Project:
-    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。"""
+def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options=None, step=_quiet) -> Project:
+    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。options=None 沿用舊專案的選項。"""
     game_dir, root = Path(game_dir), Path(root)
     old = Project.load(root) if (root / "project.json").exists() else None
-    options = old.options if old and old.engine == cls.name else {}
+    if options is None:
+        options = old.options if old and old.engine == cls.name else {}
     work = root / "work"
     shutil.rmtree(work, ignore_errors=True)  # work/ 是本工具自己的中間產物，重來比殘留安全
     work.mkdir(parents=True)
@@ -74,6 +81,18 @@ def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
     eng.repack(work, out)
     step("往返校驗中…", None)
     return out, eng.verify(work)
+
+
+# ---- Entry.meta 立繪：字串，或 {"name", "x", "y"}（遊戲解析度像素，圖的左上角） ----
+
+def sprite_name(s) -> str:
+    return s if isinstance(s, str) else (s.get("name") or "")
+
+
+def sprite_pos(s) -> QPoint | None:
+    if isinstance(s, dict) and isinstance(s.get("x"), (int, float)) and isinstance(s.get("y"), (int, float)):
+        return QPoint(int(s["x"]), int(s["y"]))
+    return None
 
 
 # ---- 表格 ----
@@ -223,6 +242,63 @@ class EmptyState(QWidget):
 
 # ---- 背景工作 ----
 
+def engine_names() -> list[str]:
+    """給打包後的冒煙測試在子行程裡呼叫。"""
+    return sorted(engine.engines())
+
+
+def _resolve(cls, options, work, name):
+    """在子行程跑引擎的 resource()：引擎解碼多是純 Python，放在執行緒會因 GIL 卡住視窗。"""
+    return cls(options).resource(work, name)
+
+
+class ImageLoader(QObject):
+    """背景解析並解碼預覽圖（引擎轉檔可能要 1 秒以上）。只留最新一次要求，舊的排隊工作取消。
+
+    執行緒負責排隊與 QImage 解碼（Qt C++ 不占 GIL），引擎轉檔丟到單一子行程。
+    """
+    loaded = Signal(str, object)  # 資源名, QImage 或 None
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pool = ThreadPoolExecutor(1)  # 單一工作者：引擎 resource() 寫快取檔不必考慮並行
+        self.procs = None
+        self.futures: dict[str, object] = {}
+
+    def request(self, cls, options, work, names):
+        for name, fut in list(self.futures.items()):
+            if name not in names and fut.cancel():
+                del self.futures[name]
+        for name in names:
+            if name not in self.futures:
+                self.futures[name] = self.pool.submit(self._run, cls, options, work, name)
+
+    def _run(self, cls, options, work, name):
+        img = None
+        try:
+            try:
+                if self.procs is None:
+                    self.procs = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
+                path = self.procs.submit(_resolve, cls, options, work, name).result()
+            except (BrokenProcessPool, pickle.PicklingError, AttributeError, TypeError):
+                path = _resolve(cls, options, work, name)  # 子行程不可用（例如引擎不能 pickle）就在這裡跑
+            img = QImage(str(path)) if path else None
+        except Exception:  # 單張圖壞掉只影響預覽
+            pass
+        self.loaded.emit(name, img if img is not None and not img.isNull() else None)
+
+    def done(self, name):
+        self.futures.pop(name, None)
+
+    def busy(self) -> bool:
+        return any(not f.done() for f in self.futures.values())
+
+    def shutdown(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        if self.procs:
+            self.procs.shutdown(cancel_futures=True)
+
+
 class Task(QThread):
     """在背景執行 fn(step)；step(階段, 比例) 轉成 progress 訊號回到 UI 執行緒。"""
     progress = Signal(str, object)
@@ -319,7 +395,9 @@ class MainWindow(QMainWindow):
         self.project: Project | None = None
         self.engine: engine.Engine | None = None
         self.task: Task | None = None
-        self.pixmaps: dict[str, QPixmap | None] = {}
+        self.pixmaps: dict[str, QPixmap | None] = {}  # 已解碼的預覽圖；None = 引擎沒有這張
+        self.loader = ImageLoader(self)
+        self.loader.loaded.connect(self.on_image_loaded)
         self.player = None
         self.setWindowTitle("Galgame 漢化工作站[*]")
         self.resize(1440, 860)
@@ -342,10 +420,13 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QTableView.DoubleClicked | QTableView.EditKeyPressed | QTableView.AnyKeyPressed)
         hh = self.table.horizontalHeader()
-        for col, mode in ((COL_VOICE, QHeaderView.Fixed), (COL_SPEAKER, QHeaderView.ResizeToContents),
+        # 不用 ResizeToContents：數千列時每次篩選都要量全部列，切場景會卡一秒
+        for col, mode in ((COL_VOICE, QHeaderView.Fixed), (COL_SPEAKER, QHeaderView.Interactive),
                           (COL_SOURCE, QHeaderView.Stretch), (COL_TARGET, QHeaderView.Stretch),
-                          (COL_STATUS, QHeaderView.ResizeToContents)):
+                          (COL_STATUS, QHeaderView.Interactive)):
             hh.setSectionResizeMode(col, mode)
+        hh.resizeSection(COL_SPEAKER, 110)
+        hh.resizeSection(COL_STATUS, 90)
         hh.resizeSection(COL_VOICE, 34)
         bar = QHBoxLayout()
         bar.addWidget(self.search, 1)
@@ -358,6 +439,7 @@ class MainWindow(QMainWindow):
 
         self.scenes = QListWidget()
         self.scenes.setItemDelegate(SceneDelegate(self.scenes))
+        self.scenes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.preview = PreviewPanel()
         split = QSplitter()
         for w in (self.scenes, mid, self.preview):
@@ -449,9 +531,20 @@ class MainWindow(QMainWindow):
         label, ok = QInputDialog.getItem(self, "選擇引擎", "偵測到的引擎：", labels, 0, False)
         if not ok:
             return
+        cls = hits[labels.index(label)][1]
+        options = None
+        presets = cls.presets()
+        if presets:
+            none = "不使用（之後可在專案設定填）"
+            names = [none, *presets]
+            pick, ok = QInputDialog.getItem(
+                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, 0, False)
+            if not ok:
+                return
+            options = None if pick == none else dict(presets[pick])
         root = QFileDialog.getExistingDirectory(self, "選擇專案存放資料夾（建議空資料夾；已有專案會保留譯文）")
         if root:
-            self.new_project(game, root, hits[labels.index(label)][1])
+            self.new_project(game, root, cls, options)
 
     def ask_project(self):
         root = QFileDialog.getExistingDirectory(self, "選擇專案資料夾（含 project.json）")
@@ -482,17 +575,17 @@ class MainWindow(QMainWindow):
         dlg.show()
         return task
 
-    def new_project(self, game, root, cls):
+    def new_project(self, game, root, cls, options=None):
         if not self.confirm_discard():
             return None
-        return self.run_task("建立專案", lambda step: create_project(Path(game), Path(root), cls, step),
+        return self.run_task("建立專案", lambda step: create_project(Path(game), Path(root), cls, options, step),
                              self.set_project)
 
     def reextract(self):
         self.save()
         p = self.project
         return self.run_task("重新解包",
-                             lambda step: create_project(Path(p.game_dir), p.root, engine.get(p.engine), step),
+                             lambda step: create_project(Path(p.game_dir), p.root, engine.get(p.engine), step=step),
                              self.set_project)
 
     def open_project(self, root):
@@ -510,6 +603,7 @@ class MainWindow(QMainWindow):
         self.project = p
         self.engine = engine.get(p.engine)(p.options)
         self.pixmaps.clear()
+        self.loader.request(None, None, None, [])  # 取消上個專案排隊中的圖
         self.model.set_entries(p.entries)
         self.preview.load_settings(p.root)
         self.preview.set_language(p.options.get(LANG_KEY, "zh-Hant"))
@@ -571,12 +665,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"讀取資源 {name} 失敗：{err}", 5000)
             return None
 
-    def pixmap(self, name) -> QPixmap | None:
-        if name not in self.pixmaps:
-            path = self.resource(name)
-            pm = QPixmap(str(path)) if path else None
-            self.pixmaps[name] = pm if pm and not pm.isNull() else None
-        return self.pixmaps[name]
+    def on_image_loaded(self, name, img):
+        self.loader.done(name)
+        self.pixmaps[name] = QPixmap.fromImage(img) if img is not None else None
+        while len(self.pixmaps) > PIXMAP_CACHE:  # 最舊的先丟；要再用時引擎的磁碟快取很快
+            del self.pixmaps[next(iter(self.pixmaps))]
+        self.update_preview()
+
+    def preview_images(self, e: Entry) -> list[str]:
+        tb = e.meta.get("textbox") or {}
+        return [n for n in (e.meta.get("bg"), *map(sprite_name, e.meta.get("sprites") or []), tb.get("image")) if n]
 
     def update_preview(self, cur=None, _=None):
         cur = cur if cur is not None else self.table.currentIndex()
@@ -586,13 +684,23 @@ class MainWindow(QMainWindow):
         m = e.meta
         tb = m.get("textbox") or {}
         rect = tb.get("rect")
+        missing = [n for n in self.preview_images(e) if n not in self.pixmaps]
+        # 這句的圖優先，再預載前 1 句、後 PREFETCH 句會用到的圖（翻譯多半往下走）
+        r, rows = cur.row(), self.model.rows
+        ahead = [n for i in (*range(r + 1, min(r + 1 + PREFETCH, len(rows))), r - 1) if i >= 0
+                 for n in self.preview_images(rows[i]) if n not in self.pixmaps]
+        want = list(dict.fromkeys(missing + ahead))
+        if want and self.engine:
+            self.loader.request(type(self.engine), self.project.options, self.project.root / "work", want)
+        get = self.pixmaps.get  # 還沒載好的先不畫，載好會再呼叫一次
         self.preview.set_scene(
             e.source, e.target, e.speaker,
-            bg=self.pixmap(m.get("bg")),
-            sprites=[pm for pm in map(self.pixmap, m.get("sprites") or []) if pm],
-            box_image=self.pixmap(tb.get("image")),
+            bg=get(m.get("bg")),
+            sprites=[(get(sprite_name(s)), sprite_pos(s)) for s in m.get("sprites") or [] if get(sprite_name(s))],
+            box_image=get(tb.get("image")),
             box_rect=QRect(*rect) if rect and len(rect) == 4 else None,
-            has_voice=bool(m.get("voice")))
+            has_voice=bool(m.get("voice")), loading=bool(missing),
+            screen=m["screen"] if len(m.get("screen") or ()) == 2 else None)
 
     def play_voice(self, row=None):
         row = self.table.currentIndex().row() if row is None else row
@@ -714,4 +822,5 @@ class MainWindow(QMainWindow):
         if not self.confirm_discard():
             ev.ignore()
             return
+        self.loader.shutdown()
         super().closeEvent(ev)
