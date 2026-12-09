@@ -101,6 +101,71 @@ def dsc_decompress(data, limit=None):
     return bytes(out)
 
 
+def _dsc_depths(freq):
+    """符號頻率 → Huffman 碼長 {符號: 長度}；至少兩個符號（單一葉子會落在深度 0，格式表示不了）。"""
+    import heapq
+    freq = dict(freq)
+    while len(freq) < 2:
+        freq[next(s for s in range(512) if s not in freq)] = 0
+    heap = [(f, s, (s,)) for s, f in freq.items()]
+    heapq.heapify(heap)
+    depth = dict.fromkeys(freq, 0)
+    while len(heap) > 1:
+        f1, k1, a = heapq.heappop(heap)
+        f2, k2, b = heapq.heappop(heap)
+        for s in a + b:
+            depth[s] += 1
+        heapq.heappush(heap, (f1 + f2, min(k1, k2), a + b))
+    return depth
+
+
+def dsc_compress(data, key=0x12345678):
+    """DSC FORMAT 1.00 壓縮：貪婪 LZ（距離 2..4097、長度 3..257）+ 依碼長的正規 Huffman。
+    壓縮率不及原廠，但輸出與 dsc_decompress 用同一棵樹，格式合法。"""
+    data = bytes(data)
+    toks, heads, i, n = [], {}, 0, len(data)
+    while i < n:
+        best, bdist = 0, 0
+        if i + 3 <= n:
+            chain = heads.get(data[i:i + 3], ())
+            for j in reversed(chain[-32:]):
+                dist = i - j
+                if dist > 4097:
+                    break
+                if dist < 2:
+                    continue
+                m = 3
+                while m < 257 and i + m < n and data[j + m] == data[i + m]:
+                    m += 1
+                if m > best:
+                    best, bdist = m, dist
+                    if m == 257:
+                        break
+        step = best if best >= 3 else 1
+        toks.append((256 + best - 2, bdist - 2) if best >= 3 else (data[i], None))
+        for k in range(i, min(i + step, n - 2)):
+            heads.setdefault(data[k:k + 3], []).append(k)
+        i += step
+    freq = {}
+    for sym, _ in toks:
+        freq[sym] = freq.get(sym, 0) + 1
+    depths = _dsc_depths(freq)
+    tree, codes = dsc_tree(depths), {}
+    stack = [(0, "")]
+    while stack:
+        node, path = stack.pop()
+        if tree[node][0] == "leaf":
+            codes[tree[node][1]] = path
+        else:
+            stack += [(tree[node][0], path + "0"), (tree[node][1], path + "1")]
+    bits = "".join(codes[s] + ("" if d is None else format(d, "012b")) for s, d in toks)
+    bits += "0" * (-len(bits) % 8)
+    ks = key_stream(key)
+    table = bytes((depths.get(s, 0) + next(ks)) & 0xFF for s in range(512))
+    body = int(bits, 2).to_bytes(len(bits) // 8, "big") if bits else b""
+    return DSC_MAGIC + struct.pack("<IIII", key, n, len(toks), 0) + table + body
+
+
 # ---------------------------------------------------------------- 圖片
 def _varint(buf, pos):
     v = shift = 0

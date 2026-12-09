@@ -116,4 +116,4 @@ def test_presets_from_config_files():
     assert LinesEngine.presets() == {}  # tests/ 底下沒有 config_*.json
     bgi = engine.get("bgi").presets()
     label = next(k for k in bgi if k.startswith("houkago"))
-    assert "preview" in bgi[label]
+    assert bgi[label]["games"]

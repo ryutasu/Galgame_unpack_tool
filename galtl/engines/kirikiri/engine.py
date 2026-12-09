@@ -73,20 +73,33 @@ class KiriKiriEngine(Engine):
         game_dir, work_dir = Path(game_dir), Path(work_dir)
         orig = work_dir / 'orig'
         shutil.rmtree(orig, ignore_errors=True)
+        shutil.rmtree(work_dir / 'tjs', ignore_errors=True)
         scripts, arcs, by_base = {}, [], {}
         arc_list = _archives(game_dir, self.options.get('archives'))
         for i, arc in enumerate(arc_list):
             self.report('解包 ' + arc.name, i / len(arc_list))
-            arcs.append({'name': arc.name, 'sha1': _sha1(arc)})
             with xp3.Archive(str(arc)) as a:
+                filt = self.options.get('xp3_filter')
+                if filt is None:
+                    try:
+                        filt = a.detect_filter()
+                    except xp3.Xp3Error:
+                        filt = None          # 未知濾鏡：加密條目略過
+                arcs.append({'name': arc.name, 'sha1': _sha1(arc), 'filter': filt})
                 for e in a.entries:
-                    if not e.name.lower().endswith('.ks') or e.encrypted:
+                    low = e.name.lower()
+                    if not low.endswith(('.ks', '.tjs')) or (e.encrypted and filt is None):
+                        continue
+                    if low.endswith('.tjs'):    # 只供 sprite_tables 讀字典，不抽文本
+                        p = xp3._safe_join(str(work_dir / 'tjs'), e.name)
+                        Path(p).parent.mkdir(parents=True, exist_ok=True)
+                        Path(p).write_bytes(a.read(e, filt=filt))
                         continue
                     # 吉里吉里按檔名找檔：patch 裡平放的 first.ks 覆蓋 data.xp3 的 scenario/first.ks，沿用原路徑當 key
                     key = by_base.setdefault(e.name.rsplit('/', 1)[-1].lower(), e.name)
                     p = xp3._safe_join(str(orig), key)
                     Path(p).parent.mkdir(parents=True, exist_ok=True)
-                    Path(p).write_bytes(a.read(e))
+                    Path(p).write_bytes(a.read(e, filt=filt))
                     scripts[key] = arc.name     # 後面的封包覆蓋前面的
         state = {'game_dir': str(game_dir), 'archives': arcs, 'scripts': scripts}
         (work_dir / 'kirikiri.json').write_text(
@@ -97,9 +110,16 @@ class KiriKiriEngine(Engine):
     def _state(self, work_dir: Path) -> dict:
         return json.loads((work_dir / 'kirikiri.json').read_text(encoding='utf-8'))
 
+    def _rules(self, work_dir):
+        kag = self.options.get('kag') or {}
+        src = []
+        if kag.get('sprite_tables'):
+            src = [ks.decode(p.read_bytes())[0] for p in sorted((Path(work_dir) / 'tjs').rglob('*.tjs'))]
+        return ks.rules(kag, src)
+
     def extract(self, work_dir):
         work_dir = Path(work_dir)
-        out, rules = [], ks.rules(self.options.get('kag'))
+        out, rules = [], self._rules(work_dir)
         names = sorted(self._state(work_dir)['scripts'])
         for i, name in enumerate(names):
             self.report('抽取文本', i / len(names))
@@ -125,7 +145,7 @@ class KiriKiriEngine(Engine):
             if e.target and e.target != e.source:
                 by_file.setdefault(e.meta['file'], {})[e.meta['line']] = (e.source, e.target)
         flat: dict[str, str] = {}
-        rules = ks.rules(self.options.get('kag'))
+        rules = self._rules(work_dir)
         for i, (name, repl) in enumerate(sorted(by_file.items())):
             self.report('回寫譯文', i / len(by_file))
             base = name.rsplit('/', 1)[-1]
@@ -148,7 +168,9 @@ class KiriKiriEngine(Engine):
         name = 'patch.xp3' if not nums else f'patch{max(nums) + 1}.xp3'
         out_dir.mkdir(parents=True, exist_ok=True)
         self.report('封包 ' + name, None)
-        xp3.pack_dir(str(patch), str(out_dir / name))
+        # 原封包有加密濾鏡時，patch 也用同一濾鏡加密（tpm 對 patch 一樣會解）
+        filt = next((a['filter'] for a in self._state(work_dir)['archives'] if a.get('filter')), None)
+        xp3.pack_dir(str(patch), str(out_dir / name), filt=filt)
         self.report('封包 ' + name, 1.0)
 
     def verify(self, work_dir):
@@ -187,8 +209,8 @@ class KiriKiriEngine(Engine):
                 try:
                     with xp3.Archive(str(Path(state['game_dir']) / arc['name'])) as a:
                         for e in a.entries:
-                            if not e.encrypted:
-                                self._index[e.name.rsplit('/', 1)[-1].lower()] = (arc['name'], e.name)
+                            if not e.encrypted or arc.get('filter'):
+                                self._index[e.name.rsplit('/', 1)[-1].lower()] = (arc['name'], e.name, arc.get('filter'))
                 except (OSError, xp3.Xp3Error):
                     continue
         key = name.replace('\\', '/').rsplit('/', 1)[-1].lower()
@@ -198,7 +220,7 @@ class KiriKiriEngine(Engine):
                         if key + ext in self._index), None)
         if hit is None:
             return None
-        arc_name, entry_name = hit
+        arc_name, entry_name, filt = hit
         base = entry_name.rsplit('/', 1)[-1]
         res = work_dir / 'res'
         is_tlg = base.lower().endswith('.tlg')
@@ -209,7 +231,7 @@ class KiriKiriEngine(Engine):
         try:
             with xp3.Archive(str(Path(state['game_dir']) / arc_name)) as a:
                 e = next(e for e in a.entries if e.name == entry_name)
-                data = a.read(e)
+                data = a.read(e, filt=filt)
             if is_tlg:
                 data = tlg.to_png(data)
         except (OSError, StopIteration, xp3.Xp3Error, tlg.TlgError, IndexError, struct.error):

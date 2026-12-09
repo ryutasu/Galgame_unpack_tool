@@ -212,3 +212,39 @@ key 穷举补上。
 - 预览：默认标签表只是常见写法，各作要按实际宏调 `options["kag"]`；`playse` 也当语音（可能把音效当语音）；
   不处理 `page=back` + `trans` 的时序、立绘的坐标/表情差分合成、`sgat` 差分 TLG。
 - TLG 解码只与测试内的编码器互相验证（含 32 种滤波、逸出码），尚未用官方编码器产出的真实 TLG 核对；不支持 TLG6 灰阶。
+
+
+## 加密封包与加密文字（2026-12 以催眠日記实测）
+
+**结论：催眠日記不需要 SBOX，也不需要 KrkrDump。** 上面「加密方式」一节的 SBOX 其实是两层标准机制叠在一起：
+
+1. **XP3 解密滤镜**（`saimin.tpm` 提供）：索引本身是标准 XP3 v2，只是每个条目都带加密旗标（`0x80000000`），
+   另有一个「$$$ This is a protected archive $$$」占位条目和数据区开头的防解包警示 PNG，通用解包器因此报错。
+   滤镜是每文件 1 字节 XOR，金钥由明文 adler32 推出：本编 `(adler >> 3) & 0xff`，特典CD `~(x ^ ((adler & 0xff) + 1))`。
+   `xp3.py` 把这类公式参数化（`shift/add/inv`），**用 adler32 自动验证、自动侦测**，不必写死；静态反汇编 tpm 的滤镜函数可确认。
+2. **吉里吉里标准文字加密 mode 1**：文件头 `FE FE 01 FF FE`，之后每个 UTF-16 单位奇偶位元互换。
+   旧 SBOX 逐项等于「位元互换 ^ 0xE5」（256/256 项吻合），所谓「个别错项把 FE 解成 FD」是因为 BOM 本身没被互换。
+   `ks.py` 直接支持 mode 0/1（mode 2 压缩尚未支持），写回时输出普通 UTF-16LE+BOM，引擎两种都能读。
+
+**`decrypt_ks.py` / `key_saiminnikki.json` 已被上述新做法取代**，文件保留作历史记录，新流程（`engine.py`）不再使用。本作巨集对应（语音在 `[名前 file=]`、
+背景 `背景`/`イベント`、立绘经 `DefineStand.tjs` 的字典转档名）放在 `config_saiminnikki.json`，GUI 可直接选用；
+立绘字典用 `kag.sprite_tables` 从解出的 `.tjs` 读取（只认字面值，不执行 TJS）。
+
+`repack` 会整块搬运原包数据区（段可能共用、重叠、乱序，还有警示图），所以原样重封逐字节一致；
+原包有滤镜时 `patch.xp3` 也用同一滤镜加密。
+
+### 催眠日記的发布方式与中文显示（方案 A，待使用者实测）
+
+- **只附 `patch.xp3`**（游戏已有则 `patchN.xp3`），放游戏根目录；不改原封包、exe、tpm、`.sig`。
+  游戏自己的 `system/Boot.tjs` 在 data/events/voice 之后挂载 `patch.xp3`、`patch2.xp3`…（以根目录为 autopath），
+  所以 patch 里平放的同名脚本会盖掉原档。patch 条目用与原包相同的 tpm 滤镜加密。
+  `.sig` 只给「ファイル破損チェックツール」用（公钥在其 ini），exe 与脚本里都找不到对 `.sig` 的检查。
+- **脚本编码**：译文脚本写成 UTF-16LE+BOM，引擎直接按 Unicode 读，中文不需转码。
+- **字型指定处**（静态读码所得）：
+  - 对话框：`system/KAGConfig.tjs` 的 `userFace`（`MessageLayer.tjs` 的 `defaultFace="user"` 会用它），原作是日文黑体。
+  - 存读档画面：`system/gamesystem/SysLoad.ks`、`SysSave.ks` 里的 `[font face=…]`。
+  - 玩家在游戏内改过字体时会记在系统存档（`scflags.chDefaultFace`），会盖过 `userFace`；实测时用全新的存档目录。
+  - 本作没有用预渲染字体（找不到 `mappfont`/`.tft`），所以不需要重做字形。
+- **建议做法**：先只放译文脚本实测；若缺字（方块）或字形难看，把 `KAGConfig.tjs` 的 `userFace` 改成 Windows 内建的
+  中日文字体（如「Microsoft JhengHei」或「微軟正黑體」），连同 SysLoad/SysSave 的 `face` 一起，在 inject 之后、repack 之前手动放进 `work/patch/`（inject 会清空该资料夹）。
+  目前工具只回写 `.ks`，`.tjs` 要手动改。

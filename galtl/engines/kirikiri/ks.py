@@ -12,7 +12,9 @@ UTF-16LE + BOM 寫出（吉里吉里2/Z 都認 BOM，CP932 編不出簡繁中文
 """
 from __future__ import annotations
 
+import array
 import re
+import sys
 from dataclasses import dataclass
 
 _TAG = r'\[(?!\[)[^\]]*\]'
@@ -21,8 +23,27 @@ _ISCRIPT = re.compile(r'^\s*(?:\[iscript\b[^\]]*\]|@iscript\b)', re.I)
 _ENDSCRIPT = re.compile(r'^\s*(?:\[endscript\b[^\]]*\]|@endscript\b)', re.I)
 
 
+def _scramble(mode: int, b: bytes) -> bytes:
+    """吉里吉里 TextStream 的簡易加密（檔頭 FE FE <mode> FF FE）。兩種模式都是自反運算。"""
+    a = array.array('H', b)
+    if sys.byteorder != 'little':
+        a.byteswap()
+    if mode == 1:      # 每個 UTF-16 單位的奇偶位元互換
+        a = array.array('H', (((c & 0xaaaa) >> 1) | ((c & 0x5555) << 1) for c in a))
+    else:              # mode 0
+        a = array.array('H', (c ^ (((c & 0xfe) << 8) ^ 1) if c >= 0x20 else c for c in a))
+    if sys.byteorder != 'little':
+        a.byteswap()
+    return a.tobytes()
+
+
 def decode(raw: bytes) -> tuple[str, str]:
     """回傳 (文字, 編碼名)；編碼名可直接交回 encode()。"""
+    if raw[:2] == b'\xfe\xfe' and raw[2:3] in (b'\0', b'\1') and raw[3:5] == b'\xff\xfe':
+        mode = raw[2]
+        return _scramble(mode, raw[5:]).decode('utf-16-le'), f'krkr-mode{mode}'
+    if raw[:3] == b'\xfe\xfe\x02':
+        raise ValueError('吉里吉里壓縮文字（mode 2）尚未支援')
     if raw[:2] == b'\xff\xfe':
         return raw[2:].decode('utf-16-le'), 'utf-16-le-bom'
     if raw[:3] == b'\xef\xbb\xbf':
@@ -34,6 +55,9 @@ def decode(raw: bytes) -> tuple[str, str]:
 
 
 def encode(text: str, enc: str) -> bytes:
+    if enc.startswith('krkr-mode'):
+        mode = int(enc[-1])
+        return b'\xfe\xfe' + bytes((mode,)) + b'\xff\xfe' + _scramble(mode, text.encode('utf-16-le'))
     if enc == 'utf-16-le-bom':
         return b'\xff\xfe' + text.encode('utf-16-le')
     if enc == 'utf-8-bom':
@@ -47,7 +71,10 @@ DEFAULT_RULES = {
     'voice': {'voice': 'storage', 'playvoice': 'storage', 'vo': 'storage', 'playse': 'storage'},
     'bg': {'bg': 'storage', 'back': 'storage'},
     'sprite': {'fg': 'storage', 'chara': 'storage', 'char': 'storage', 'ld': 'storage', 'stand': 'storage'},
-    'sprite_slot': ['pos', 'layer', 'name'],     # 立繪「位置」屬性，同位置的新立繪取代舊的
+    'sprite_slot': ['pos', 'layer', 'name'],     # 立繪「位置」屬性，同位置的新立繪取代舊的；都沒有時以標籤名為位置
+    # 立繪巨集的參數經 TJS 字典轉成圖檔名時：{標籤名: 字典變數名}，從已解出的 .tjs 讀
+    # 形如 Name = %[ "鍵" => %[ ..., "storage"=>"檔名" ], ... ] 的字典字面值
+    'sprite_tables': {},
     'sprite_clear': ['clfg', 'cl', 'freeimage', 'chara_hide', 'fgout'],  # 有位置屬性清一個，沒有清全部
     'image': {'image': 'storage'},               # 通用圖層標籤：layer 在 bg_layers 為背景，其餘為立繪
     'bg_layers': ['base', 'stage'],
@@ -68,8 +95,31 @@ _MACRO = re.compile(r'^\s*(?:\[macro\b|@macro\b)', re.I)
 _ENDMACRO = re.compile(r'^\s*(?:\[endmacro\b|@endmacro\b)', re.I)
 
 
-def rules(override: dict | None = None) -> dict:
+_TJS_DICT_ITEM = re.compile(r'"([^"]+)"\s*=>\s*%\[[^\]]*?"storage"\s*=>\s*"([^"]+)"')
+
+
+def tjs_tables(sources: list[str], names) -> dict[str, dict[str, str]]:
+    """從 TJS 原始碼找 `名稱 = %[ ... ]` 字典，取每個鍵的 "storage"。shortcut: 只認字面值，不執行 TJS。"""
+    out = {}
+    for var in set(names):
+        for src in sources:
+            m = re.search(r'\b%s\s*=\s*%%\[' % re.escape(var), src)
+            if not m:
+                continue
+            depth, i = 1, m.end()
+            while depth and i < len(src):
+                depth += {'[': 1, ']': -1}.get(src[i], 0)
+                i += 1
+            out[var] = dict(_TJS_DICT_ITEM.findall(src[m.end():i]))
+            break
+    return out
+
+
+def rules(override: dict | None = None, tjs_sources: list[str] | None = None) -> dict:
     r = {**DEFAULT_RULES, **(override or {})}
+    if r['sprite_tables'] and tjs_sources:
+        found = tjs_tables(tjs_sources, r['sprite_tables'].values())
+        r['_tables'] = {tag: found.get(var, {}) for tag, var in r['sprite_tables'].items()}
     r['_speaker'] = [re.compile(x) for x in r['speaker']]
     return r
 
@@ -114,8 +164,9 @@ class _State:
             else:
                 self._put(layer or a.get('pos', ''), a[r['image'][name]])
         elif name in r['sprite'] and a.get(r['sprite'][name]):
-            slot = next((a[k] for k in r['sprite_slot'] if k in a), '')
-            self._put(slot, a[r['sprite'][name]])
+            slot = next((a[k] for k in r['sprite_slot'] if k in a), name)
+            val = a[r['sprite'][name]]
+            self._put(slot, r.get('_tables', {}).get(name, {}).get(val, val))
         elif name in r['sprite_clear']:
             slot = next((a[k] for k in r['sprite_slot'] if k in a), None)
             if slot is None:
@@ -183,6 +234,8 @@ def units(text: str, r: dict | None = None) -> list[Unit]:
         while True:     # 行首：說話人樣式與一般標籤交錯，依序處理
             m = next((m for rx in r['_speaker'] if (m := rx.match(raw[a:]))), None)
             if m:
+                for name, at in tags(raw[a:a + m.end()]):   # 說話人標籤上的其他屬性（如語音 file=）照常處理
+                    st.feed(name, at)
                 st.speaker, a = m.group('name').strip(), a + m.end()
                 continue
             m = _TAG1.match(raw, a)

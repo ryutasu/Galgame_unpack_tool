@@ -1,0 +1,11 @@
+{
+  "games": ["催眠日記", "催眠日記 特典CD"],
+  "note": "XP3 加密濾鏡與 .ks 文字模式 1 都會自動偵測，這裡只放本作巨集對應。",
+  "kag": {
+    "voice": {"名前": "file"},
+    "bg": {"背景": "file", "イベント": "file"},
+    "sprite": {"なつき": "file", "しずね": "file"},
+    "sprite_tables": {"なつき": "StandFileNatsuki", "しずね": "StandFileShizune"},
+    "sprite_clear": ["立ち絵消去", "完全消去", "全消去"]
+  }
+}
