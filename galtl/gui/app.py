@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QToolBar, QVBoxLayout, QWidget, QSizePolicy,
 )
 
-from galtl import engine
+from galtl import engine, settings
 from galtl.project import Entry, Project, merge
 
 from . import theme
@@ -155,11 +155,8 @@ class EntryModel(QAbstractTableModel):
         if role != Qt.EditRole or index.column() != COL_TARGET:
             return False
         e = self.rows[index.row()]
-        target = value.replace(NL, "\n")
-        if target == e.target:
+        if not e.set_target(value.replace(NL, "\n"), settings.user_name()):
             return False
-        e.target = target
-        e.status = "translated" if target else "untranslated"
         self.dataChanged.emit(self.index(index.row(), 0), self.index(index.row(), COL_STATUS))
         self.edited.emit()
         return True
