@@ -1,0 +1,309 @@
+"""遊戲畫面預覽：依遊戲解析度等比縮放，疊背景、立繪、對話框、姓名框，再畫原文或譯文。
+
+資源（背景、立繪、對話框底圖）由主視窗透過 Engine.resource() 解析後交給這裡；
+引擎沒提供時退回純對話框，使用者也可以手動指定一張對話框底圖與文字區域。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup, QFileDialog, QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QSpinBox, QToolButton, QVBoxLayout, QWidget,
+)
+
+from . import theme
+
+# 沒指定預覽字型時依目標語言挑一個裝了的；字型選單本身不過濾，繁簡字型都列得出來
+DEFAULT_FONTS = {
+    "zh-Hant": ["Microsoft JhengHei", "Noto Sans TC", "Noto Sans CJK TC", "PingFang TC"],
+    "zh-Hans": ["Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC"],
+}
+
+NO_START = set("、。，．,.！？!?‼⁇：；:;）)］]｝}」』】〕〉》”’ー～〜…‥・"
+               "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")  # 不可在行首
+NO_END = set("（(［[｛{「『【〔〈《“‘")  # 不可在行尾
+
+
+def wrap(text: str, fm: QFontMetrics, width: int) -> list[str]:
+    """逐字折行（CJK 沒有空白可斷），避頭尾用「追い出し」：把字往下一行推，寧可多一行也不超寬。"""
+    lines = []
+    for para in text.split("\n"):
+        cur = ""
+        for ch in para:
+            if cur and fm.horizontalAdvance(cur + ch) > width:
+                carry = ch
+                while len(cur) > 1 and (carry[0] in NO_START or cur[-1] in NO_END):
+                    cur, carry = cur[:-1], cur[-1] + carry
+                lines.append(cur)
+                ch, cur = carry, ""
+            cur += ch
+        lines.append(cur)
+    return lines
+
+
+class GameCanvas(QWidget):
+    """所有座標都是遊戲解析度像素，paintEvent 再整體縮放到元件大小。"""
+    PAD_X, PAD_Y = 32, 22
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(320, 180)
+        self.res = (1280, 720)
+        self.text_rect = QRect(100, 540, 1080, 0)   # 高度由行數決定
+        self.max_lines = 3
+        self.text = self.speaker = ""
+        self.bg: QPixmap | None = None
+        self.sprites: list[QPixmap] = []
+        self.box_image: QPixmap | None = None
+        self.box_rect: QRect | None = None          # 引擎給的對話框位置；None = 依文字區域推算
+        self.game_font = QFont()                     # 不用 setFont：全域 QSS 會蓋掉元件字型
+
+    def text_font(self) -> QFont:
+        return self.game_font
+
+    def lines(self) -> list[str]:
+        return wrap(self.text, QFontMetrics(self.text_font()), self.text_rect.width())
+
+    def overflow(self) -> bool:
+        return len(self.lines()) > self.max_lines
+
+    def frame(self) -> tuple[QRect, QRect]:
+        """(文字區域, 對話框) 的遊戲座標。"""
+        ls = QFontMetrics(self.text_font()).lineSpacing()
+        t = QRect(self.text_rect.x(), self.text_rect.y(), self.text_rect.width(), ls * self.max_lines)
+        return t, self.box_rect or t.adjusted(-self.PAD_X, -self.PAD_Y, self.PAD_X, self.PAD_Y)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        p.fillRect(self.rect(), QColor("#0f1020"))
+        rw, rh = self.res
+        s = min(self.width() / rw, self.height() / rh)
+        p.translate((self.width() - rw * s) / 2, (self.height() - rh * s) / 2)
+        p.scale(s, s)
+        screen = QRect(0, 0, rw, rh)
+        p.setClipRect(screen)
+
+        if self.bg and not self.bg.isNull():
+            p.drawPixmap(screen, self.bg)
+        else:  # 沒有背景：夜空漸層，讓對話框仍有對比
+            g = QLinearGradient(0, 0, 0, rh)
+            g.setColorAt(0, QColor("#2b2d4a"))
+            g.setColorAt(1, QColor("#17182a"))
+            p.fillRect(screen, g)
+
+        for i, sp in enumerate(self.sprites):  # 由後往前，沿畫面寬度平均站位，腳底貼齊下緣
+            if sp.isNull():
+                continue
+            h = int(rh * 0.92)
+            w = int(sp.width() * h / max(sp.height(), 1))
+            cx = rw * (i + 1) / (len(self.sprites) + 1)
+            p.drawPixmap(QRect(int(cx - w / 2), rh - h, w, h), sp)
+
+        text, box = self.frame()
+        if self.box_image and not self.box_image.isNull():
+            p.drawPixmap(box, self.box_image)
+        else:
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(box), 18, 18)
+            p.fillPath(path, QColor(22, 23, 42, 215))
+            p.setPen(QPen(QColor(theme.SAKURA), 2))
+            p.drawPath(path)
+
+        f = self.text_font()
+        fm = QFontMetrics(f)
+        if self.speaker:
+            nf = QFont(f)
+            nf.setPixelSize(max(int(f.pixelSize() * 0.85), 8))
+            nfm = QFontMetrics(nf)
+            name = QRect(box.x() + 24, box.y() - nfm.height() - 18, nfm.horizontalAdvance(self.speaker) + 40,
+                         nfm.height() + 14)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(name), 10, 10)
+            p.fillPath(path, QColor(theme.SAKURA_DEEP))
+            p.setFont(nf)
+            p.setPen(Qt.white)
+            p.drawText(name, Qt.AlignCenter, self.speaker)
+
+        lines = self.lines()
+        over = len(lines) > self.max_lines
+        p.setFont(f)
+        for i, line in enumerate(lines):
+            p.setPen(QColor(theme.DANGER) if i >= self.max_lines else Qt.white)
+            p.drawText(text.x(), text.y() + fm.ascent() + i * fm.lineSpacing(), line)
+        if over:
+            p.setPen(QPen(QColor(theme.DANGER), 2, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(text.adjusted(-6, -4, 6, 4))
+
+
+def _spin(lo, hi, step=1, suffix=""):
+    s = QSpinBox(minimum=lo, maximum=hi, singleStep=step, suffix=suffix)
+    s.setButtonSymbols(QSpinBox.NoButtons)
+    return s
+
+
+class PreviewPanel(QWidget):
+    """右側面板。設定存 <專案>/preview.json。"""
+    DEFAULTS = {"font": "", "size": 30, "lines": 3, "res": [1280, 720], "text": [110, 540, 1060],
+                "box_image": "", "show": "target"}
+    play_requested = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("page")
+        self.path: Path | None = None
+        self.source = self.target = ""
+        self.canvas = GameCanvas()
+
+        title = QLabel("畫面預覽", objectName="h2")
+        self.show_target = QToolButton(text="譯文", checkable=True, checked=True)
+        self.show_source = QToolButton(text="原文", checkable=True)
+        group = QButtonGroup(self)
+        group.addButton(self.show_target)
+        group.addButton(self.show_source)
+        self.play_btn = QToolButton(icon=theme.icon("play", theme.SAKURA), text="播放語音",
+                                    toolTip="播放這句語音（Ctrl+P）", enabled=False)
+        self.play_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        head = QHBoxLayout()
+        head.addWidget(title)
+        head.addStretch()
+        head.addWidget(self.show_target)
+        head.addWidget(self.show_source)
+        head.addSpacing(8)
+        head.addWidget(self.play_btn)
+        self.status = QLabel(objectName="muted")
+
+        self.font_box = QFontComboBox()
+        self.size = _spin(8, 120, suffix=" px")
+        self.lines_box = _spin(1, 20, suffix=" 行")
+        self.res_w, self.res_h = _spin(320, 7680, 10), _spin(240, 4320, 10)
+        self.tx, self.ty, self.tw = _spin(0, 7680), _spin(0, 4320), _spin(50, 7680, 10)
+        self.box_btn = QPushButton("選擇對話框底圖…")
+        self.box_clear = QPushButton("清除")
+        form = QFormLayout()
+        form.addRow("字型", self.font_box)
+        form.addRow("字級／行數", _row(self.size, self.lines_box))
+        form.addRow("遊戲解析度", _row(self.res_w, QLabel("×"), self.res_h))
+        form.addRow("文字區域 x／y", _row(self.tx, self.ty))
+        form.addRow("文字區域寬", self.tw)
+        form.addRow("對話框底圖", _row(self.box_btn, self.box_clear))
+        self.layout_box = QGroupBox("版面")
+        self.layout_box.setLayout(form)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.addLayout(head)
+        lay.addWidget(self.canvas, 1)
+        lay.addWidget(self.status)
+        lay.addWidget(self.layout_box)
+
+        self.controls = (self.font_box, self.size, self.lines_box, self.res_w, self.res_h, self.tx, self.ty, self.tw)
+        for w in self.controls[1:]:
+            w.valueChanged.connect(self.apply)
+        self.font_box.currentFontChanged.connect(lambda f: (self.settings.update(font=f.family()), self.apply()))
+        group.buttonToggled.connect(lambda *_: self.apply())
+        self.box_btn.clicked.connect(self.ask_box_image)
+        self.box_clear.clicked.connect(lambda: self.set_box_image(""))
+        self.play_btn.clicked.connect(self.play_requested)
+        self.settings = dict(self.DEFAULTS)
+        self.load_settings(None)
+
+    # ---- 設定 ----
+    def load_settings(self, root: Path | None):
+        self.path = root / "preview.json" if root else None
+        s = dict(self.DEFAULTS)
+        if self.path and self.path.exists():
+            s.update(json.loads(self.path.read_text(encoding="utf-8")))
+        self.settings = s
+        for w in self.controls:
+            w.blockSignals(True)
+        if s["font"]:
+            self.font_box.setCurrentFont(QFont(s["font"]))
+        self.size.setValue(s["size"])
+        self.lines_box.setValue(s["lines"])
+        self.res_w.setValue(s["res"][0])
+        self.res_h.setValue(s["res"][1])
+        self.tx.setValue(s["text"][0])
+        self.ty.setValue(s["text"][1])
+        self.tw.setValue(s["text"][2])
+        (self.show_source if s["show"] == "source" else self.show_target).setChecked(True)
+        for w in self.controls:
+            w.blockSignals(False)
+        self.set_box_image(s["box_image"], save=False)
+
+    def ask_box_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇對話框底圖", "", "圖片 (*.png *.jpg *.jpeg *.bmp)")
+        if path:
+            self.set_box_image(path)
+
+    def set_box_image(self, path: str, save=True):
+        self.settings["box_image"] = path
+        self.manual_box = QPixmap(path) if path else None
+        self.box_clear.setEnabled(bool(path))
+        self.apply(save=save)
+
+    def apply(self, *_, save=True):
+        f = QFont(self.font_box.currentFont())
+        f.setPixelSize(self.size.value())
+        c = self.canvas
+        c.game_font = f
+        c.max_lines = self.lines_box.value()
+        c.res = (self.res_w.value(), self.res_h.value())
+        c.text_rect = QRect(self.tx.value(), self.ty.value(), self.tw.value(), 0)
+        self.settings.update(size=self.size.value(), lines=c.max_lines, res=list(c.res),
+                             text=[self.tx.value(), self.ty.value(), self.tw.value()],
+                             show="source" if self.show_source.isChecked() else "target")
+        self.refresh()
+        if save and self.path:
+            self.path.write_text(json.dumps(self.settings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def set_language(self, lang: str):
+        if self.settings["font"]:
+            return
+        installed = set(QFontDatabase.families())
+        family = next((f for f in DEFAULT_FONTS.get(lang, []) if f in installed), None)
+        if family:
+            self.font_box.blockSignals(True)
+            self.font_box.setCurrentFont(QFont(family))
+            self.font_box.blockSignals(False)
+            self.apply(save=False)
+
+    # ---- 內容 ----
+    def set_scene(self, source="", target="", speaker="", bg=None, sprites=(), box_image=None, box_rect=None,
+                  has_voice=False):
+        """引擎資源優先；引擎沒給對話框底圖時用使用者手動指定的。"""
+        self.source, self.target = source, target
+        c = self.canvas
+        c.speaker, c.bg, c.sprites = speaker, bg, list(sprites)
+        c.box_image = box_image or self.manual_box
+        c.box_rect = box_rect
+        self.play_btn.setEnabled(has_voice)
+        self.refresh()
+
+    def refresh(self):
+        c = self.canvas
+        c.text = self.source if self.show_source.isChecked() else (self.target or self.source)
+        n, m = len(c.lines()), c.max_lines
+        if n > m:
+            self.status.setObjectName("danger")
+            self.status.setText(f"超出對話框：{n} 行，上限 {m} 行")
+        else:
+            self.status.setObjectName("muted")
+            self.status.setText(f"{n} 行，上限 {m} 行")
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
+        c.update()
+
+
+def _row(*widgets) -> QWidget:
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    for x in widgets:
+        lay.addWidget(x, 0 if isinstance(x, QLabel) else 1)
+    return w
