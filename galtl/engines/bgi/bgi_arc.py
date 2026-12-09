@@ -10,9 +10,7 @@ BGI / Ethornell .arc 封包读写
 offset 相对数据区起点（= 16 + 文件数 × 条目大小）。名字 CP932、\\0 结尾、无扩展名。
 
 条目内容可能还有一层压缩/加密（DSC FORMAT 1.00、CompressedBG___、BSE 1.0），
-本模块不解这一层，原样读写；kind() 用来辨认。打包时新放进去的文件不压缩。
-
-另外，引擎会优先读游戏根目录里同名的散文件，测试译文时可以不重新封包。
+本模块不解这一层，原样读写；kind() 用来辨认（engine.repack 会把改过的脚本按原形式重新 DSC 压缩）。
 
     python bgi_arc.py x data.arc out_dir        解包
     python bgi_arc.py c new.arc in_dir [--v1]   打包（默认 ARC20）

@@ -8,19 +8,22 @@ work_dir 佈局：
     missing.json       上次 inject 時無法編碼而保留原文的條目 {id: 缺字}
     charmap.json/.tsv  上次 inject 自動產生的借字表（沒缺字就不存在）；repack 把實際套用的表
                        輸出成 out_dir/charmap.tsv（字型重製）與 out_dir/galtl_charmap.json（匯入漢化版時還原）
+    repack.json        上次 repack 輸出了哪些 .arc / 散檔，verify 據此檢查成品
+
+out_dir 另有 galtl_patched.json：記下本工具產出的檔案與 SHA-1，隨遊戲交付。unpack 看到遊戲裡的檔案
+與它相符就報錯（這是漢化後的遊戲），options.allow_patched 為真時放行（collab.from_game 收回譯文用）。
 
 條目 id = 「腳本名#序號」：序號是池內字串（含非台詞）第一次被引用的順序，回寫、借字、重建 .arc 後都不變，
 所以對已漢化的遊戲資料夾重新 unpack + extract 也得到同一組 id。舊版 id「腳本名#池偏移(hex)」放在
 meta.legacy_id，project.merge 會用它把舊專案的譯文對回來。
-    repack.json        上次 repack 輸出了哪些 .arc / 散檔，verify 據此檢查成品
 
 options：
     encoding  譯文編碼，預設 "cp932"（見 README「中文顯示」）
     charmap   "auto"（預設）：譯文有 encoding 表示不了的字時自動依全部條目產生借字表並套用，
-              表存 work_dir/charmap.json、charmap.tsv，repack 時 charmap.tsv 複製到 out_dir 供字型重製；
+              表存 work_dir/charmap.json、charmap.tsv，repack 時輸出 charmap.tsv、galtl_charmap.json；
               {"简": "褜", ...} 手動借字表；"off" 不借字（缺字條目保留原文、列進 missing.json）
     repack    "arc"（預設，重建含被改腳本的 .arc，檔名同原封包，複製進遊戲目錄覆蓋）或 "loose"（只輸出散檔）
-    preview   預覽指令對應表，各作不同，沒設就不填 meta 的 voice / bg / sprites：
+    preview   預覽指令對應表；unpack 時已自動推得（bgi.json），這裡的鍵逐一覆蓋自動結果：
               {"voice": [["message", 3]], "bg": ["bg"], "sprite": [...], "sprite_clear": ["AllClear"]}
               指令名是腳本裡被引用的函式名字串；["指令", n] 表示參數取指令前第 n 個字串引用
               （含空字串），只寫指令名等於 n=1。台詞的快照在 "message" 指令處取。
@@ -33,11 +36,22 @@ from pathlib import Path
 
 from ...engine import Engine, register
 from ...project import Entry
+import hashlib
 from collections import Counter
 
 from . import bgi_arc, bgi_auto, bgi_bcs, bgi_inject, bgi_res
 
 _ARC_MAGICS = (bgi_arc.V1[0], bgi_arc.V2[0])
+PATCHED = "galtl_patched.json"
+
+
+def _safe(name: str) -> bool:
+    """封包內檔名可以當成 work_dir 底下的單一檔名（擋 ../、路徑分隔與磁碟代號）。"""
+    return bool(name) and not set(name) & set("/\\:") and ".." not in name
+
+
+def _sha1(path: Path) -> str:
+    return hashlib.sha1(path.read_bytes()).hexdigest()
 
 
 def _script_body(body: bytes) -> bytes | None:
@@ -98,7 +112,7 @@ def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list:
 class BgiEngine(Engine):
     name = "bgi"
     title = "BGI / Ethornell"
-    out_extras = ("charmap.tsv", "galtl_charmap.json")  # 字型重製表、合併還原用借字表，不隨遊戲交付
+    out_extras = ("charmap.tsv",)  # 字型重製表不隨遊戲交付；galtl_charmap.json 要隨遊戲放，合併時才能還原借字
 
     @classmethod
     def detect(cls, game_dir):
@@ -110,15 +124,25 @@ class BgiEngine(Engine):
 
     def unpack(self, game_dir, work_dir):
         game_dir, work_dir = Path(game_dir), Path(work_dir)
+        mark = game_dir / PATCHED
+        if mark.is_file() and not self.options.get("allow_patched"):
+            ours = [n for n, h in json.loads(mark.read_text(encoding="utf-8")).get("files", {}).items()
+                    if (game_dir / n).is_file() and _sha1(game_dir / n) == h]
+            if ours:
+                raise bgi_arc.ArcError(f"這是漢化後的檔案（{'、'.join(ours)} 是本工具打包的成品），請用原版遊戲")
         orig = work_dir / "orig"
         orig.mkdir(parents=True, exist_ok=True)
-        arcs = [a for a in sorted(game_dir.rglob("*.arc")) if a.open("rb").read(12) in _ARC_MAGICS]
+        # 子資料夾先、根目錄最後：同名腳本以根目錄的封包為準（使用者常在遊戲資料夾裡留備份）
+        arcs = [a for a in sorted(game_dir.rglob("*.arc"), key=lambda a: (-len(a.parts), a))
+                if a.open("rb").read(12) in _ARC_MAGICS]
         src, index = {}, {}
         for n, arc in enumerate(arcs):
             self.report(f"解包 {arc.name}", n / max(len(arcs), 1))
             with open(arc, "rb") as fh:
                 rel = arc.relative_to(game_dir).as_posix()  # 相對遊戲根目錄，repack 照同一路徑輸出
                 for name, off, size in bgi_arc.index(arc):
+                    if not _safe(name):
+                        continue
                     index[name.lower()] = [rel, off, size]
                     fh.seek(off)
                     if fh.read(16) not in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
@@ -140,7 +164,11 @@ class BgiEngine(Engine):
         info = {"game_dir": str(game_dir), "source": src, "index": index}
         (work_dir / "bgi.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         self.report("分析系統腳本", None)
-        info["preview"] = self._auto_preview(work_dir)
+        try:
+            info["preview"] = self._auto_preview(work_dir)
+        except Exception as e:  # 自動推設定只是推測，失敗不能擋住解包與翻譯
+            self.report(f"自動推預覽設定失敗（{type(e).__name__}），預覽不填語音/背景/立繪", None)
+            info["preview"] = {}
         (work_dir / "bgi.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
         self.report("解包完成", 1.0)
 
@@ -255,7 +283,20 @@ class BgiEngine(Engine):
             text = {o: bgi_bcs.decode(r) for o, r in pool.items()}
             kinds = {o: bgi_bcs.classify(r) for o, r in pool.items()}
             role, speaker = {}, {}
-            for i, (_, soff, _) in enumerate(refs):
+            seq = sorted(refs + info["erefs"])
+            words = [text.get(soff, "") for _, soff, _ in seq]
+            # 依呼叫結構定位：message 前最後一個字串＝台詞、倒數第二個＝名字（有兩個以上字串參數時）。
+            # 不看字串長相，所以譯成「...」這類純 ASCII 的句子回寫後重新抽取也還在。
+            calls = [sum(t == "s" for t, _ in p) for fn, p in bgi_auto.call_sites(info) if fn == "message"]
+            at = [i for i, w in enumerate(words) if w == "message"]
+            if calls and len(calls) == len(at):
+                for i, n in zip(at, calls):
+                    if n >= 1 and i >= 1 and words[i - 1]:
+                        role[seq[i - 1][1]] = "dialogue"
+                    if n >= 2 and i >= 2 and words[i - 2]:
+                        role.setdefault(seq[i - 2][1], "name")
+                        speaker.setdefault(seq[i - 1][1], words[i - 2])
+            for i, (_, soff, _) in enumerate(refs if not role else ()):
                 if kinds[soff] != "text":
                     continue
                 nxt = [refs[j][1] for j in (i + 1, i + 2) if j < len(refs)]
@@ -267,8 +308,6 @@ class BgiEngine(Engine):
                     role[soff] = "dialogue"
 
             # 依引用順序（含空字串）走一遍，記下每句台詞當下的語音 / 背景 / 立繪
-            seq = sorted(refs + info["erefs"])
-            words = [text.get(soff, "") for _, soff, _ in seq]
             scene, state, chars, mem = {}, {"voice": None, "bg": None, "sprites": []}, {}, {}
             for i, w in enumerate(words):
                 if stand and w == stand["cmd"] and i >= stand["args"]:
@@ -297,7 +336,7 @@ class BgiEngine(Engine):
                 if soff in seq:
                     continue
                 seq[soff] = len(seq)
-                if kinds[soff] != "text":
+                if kinds[soff] != "text" and soff not in role:
                     continue
                 r = role.get(soff, "other")
                 out.append(Entry(
@@ -408,6 +447,11 @@ class BgiEngine(Engine):
         if isinstance(cmap, dict) and cmap:  # 實際套用的借字表：字型重製用 TSV，及供匯入漢化版時還原的 JSON
             (out_dir / "charmap.tsv").write_text(bgi_inject.charmap_table(cmap), encoding="utf-8")
             (out_dir / "galtl_charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
+        made = list(record["arcs"]) + record["loose"]
+        if made:  # 隨遊戲交付的標記：之後誤拿漢化版建專案時 unpack 會認出來
+            (out_dir / PATCHED).write_text(json.dumps(
+                {"engine": self.name, "files": {n: _sha1(out_dir / n) for n in made}}, ensure_ascii=False, indent=1),
+                encoding="utf-8")
         (work_dir / "repack.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
         self.report("封包完成", 1.0)
 

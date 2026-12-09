@@ -3,6 +3,7 @@
 import csv
 import os
 import shutil
+from pathlib import Path
 import tempfile
 
 import pytest
@@ -19,8 +20,7 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E
 
 from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
-    COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, apply_to_game, export_game, move_out_added,
-    restore_game,
+    COL_TARGET, COL_VOICE, LANG_KEY, Cancelled, MainWindow, OptionsDialog, export_game,
 )
 from galtl.gui.preview import NO_END, NO_START, wrap  # noqa: E402
 from galtl.project import Project  # noqa: E402
@@ -306,34 +306,8 @@ def test_preview_fit_and_popout(win, qtbot):
     assert not pv.pop_act.isChecked() and pv.scroll.window() is win
 
 
-def test_apply_and_restore_game(tmp_path):
-    out, game, bak = tmp_path / "out", tmp_path / "game", tmp_path / "proj" / "game_backup"
-    (out / "sub").mkdir(parents=True)
-    game.mkdir()
-    (game / "data.arc").write_bytes(b"original")
-    (game / "keep.txt").write_bytes(b"untouched")
-    (out / "data.arc").write_bytes(b"patched")
-    (out / "sub" / "new.bin").write_bytes(b"new")
-
-    copied, added = apply_to_game(out, game, bak)
-    assert sorted(copied) == ["data.arc", "sub/new.bin"] and added == ["sub/new.bin"]
-    assert (game / "data.arc").read_bytes() == b"patched" and (bak / "data.arc").read_bytes() == b"original"
-    (out / "data.arc").write_bytes(b"patched2")
-    apply_to_game(out, game, bak)  # 再套用一次：備份仍是最初的原檔
-    assert (bak / "data.arc").read_bytes() == b"original" and not (bak / "sub").exists()
-
-    restored, still = restore_game(game, bak)
-    assert restored == ["data.arc"] and still == ["sub/new.bin"]
-    assert (game / "data.arc").read_bytes() == b"original" and (game / "keep.txt").read_bytes() == b"untouched"
-    dest = move_out_added(game, bak, still)
-    assert not (game / "sub" / "new.bin").exists() and (dest / "sub" / "new.bin").read_bytes() == b"new"
-    assert restore_game(game, bak)[0] == ["data.arc"]  # 移出去的檔案不會被當成原檔還原
-    with pytest.raises(ValueError):
-        apply_to_game(tmp_path / "empty", game, bak)
-
-
 def test_export_full_game(tmp_path):
-    game, out, dest = tmp_path / "game", tmp_path / "out", tmp_path / "dest"
+    game, out, dest = tmp_path / "game", tmp_path / "proj" / "out", tmp_path / "dest"
     for d in (game / "save", out, dest):
         d.mkdir(parents=True)
     (game / "data.arc").write_bytes(b"original")
@@ -351,11 +325,15 @@ def test_export_full_game(tmp_path):
     assert n == len(b"patched") + len(b"exe") and steps[-1][1] == 1.0
     with pytest.raises(ValueError):
         export_game(game, out, game / "sub", [])
+    with pytest.raises(ValueError):  # 輸出到專案資料夾裡，下次打包清 out/ 時會被波及
+        export_game(game, out, tmp_path / "proj" / "release", [])
 
     def cancel(*_):
         raise Cancelled
     with pytest.raises(Cancelled):
         export_game(game, out, tmp_path / "dest2", [], cancel)
+    assert not list((tmp_path / "dest2").rglob("*.part"))  # 取消時不留下寫一半的檔
+    assert not [f for f in (tmp_path / "dest2").rglob("*") if f.is_file()]
 
 
 def test_translator_name_context_comments_and_filter(win, qtbot, monkeypatch):
@@ -479,3 +457,94 @@ def test_preset_guess_from_game_folder(tmp_path):
     assert preset_matches("saiminnikki（催眠日記、催眠日記 特典CD）", data, tmp_path / "Game" / "催眠日記" / "特典CD")
     assert preset_matches("saiminnikki（…）", data, tmp_path / "SaiminNikki")
     assert not preset_matches("houkago（…）", {"games": ["放課後催眠倶樂部"]}, tmp_path / "SaiminNikki")
+
+
+def test_close_saves_unsent_draft(win, monkeypatch):
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(1) or QMessageBox.Save)
+    win.table.selectRow(0)
+    win.editor.target.insertPlainText("打到一半")  # 還沒按 Enter、也沒換句
+    win.close()
+    assert asked and Project.load(win.project.root).entries[0].target == "打到一半"
+
+
+def test_project_root_must_be_empty_and_outside_game(tmp_path):
+    from galtl.gui.app import create_project, project_root_problem
+    game = make_game(tmp_path)
+    docs = tmp_path / "docs"
+    (docs / "work").mkdir(parents=True)
+    (docs / "work" / "mine.txt").write_text("使用者自己的檔案", encoding="utf-8")
+    with pytest.raises(ValueError):
+        create_project(game, docs, LinesEngine)
+    assert (docs / "work" / "mine.txt").exists()  # 沒被清掉
+    assert project_root_problem(game, game) and project_root_problem(game / "proj", game)
+    assert project_root_problem(tmp_path / "new", game) is None
+    p = create_project(game, tmp_path / "new", LinesEngine)
+    assert project_root_problem(p.root, game) is None  # 已是專案：重新解包可以
+
+
+def test_tasks_do_not_overlap(win, qtbot):
+    import threading
+    gate = threading.Event()
+    t1 = win.run_task("慢工作", lambda step: gate.wait(5), lambda _: None)
+    assert not win.pack_act.isEnabled()  # 進度框被 Esc 關掉也不能再按打包
+    assert win.run_task("第二個", lambda step: None, lambda _: None) is None
+    gate.set()
+    t1.wait()
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=2000)
+
+
+def test_export_requires_fresh_output(win, qtbot, tmp_path, monkeypatch):
+    warned, asked = [], []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
+    assert win.export_game(tmp_path / "rel") is None and "打包" in warned[0]  # 沒有成品
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    win.pack_act.trigger()
+    qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
+    import os as _os
+    for f in (win.project.root / "out").iterdir():  # 模擬打包後又改了譯文
+        old = f.stat().st_mtime - 100
+        _os.utime(f, (old, old))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
+    assert win.export_game(tmp_path / "rel") is None and "不是最新" in asked[0]
+
+
+def test_export_exclude_string_and_reextract_stops_on_save_error(win, qtbot, tmp_path, monkeypatch):
+    win.project.options["export_exclude"] = "save"  # 表單沒加 [""] 時存成字串
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    win.pack_act.trigger()
+    qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
+    (Path(win.project.game_dir) / "save").mkdir()
+    (Path(win.project.game_dir) / "save" / "s.sav").write_bytes(b"x")
+    task = win.export_game(tmp_path / "rel")
+    task.wait()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
+    assert (tmp_path / "rel" / "s01.lines").exists() and not (tmp_path / "rel" / "save").exists()
+
+    win.table.selectRow(0)
+    win.editor.target.insertPlainText("沒存到")
+    monkeypatch.setattr(win.project, "save", lambda: (_ for _ in ()).throw(OSError("磁碟滿")))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: None)
+    assert win.reextract() is None
+    assert win.project.entries[0].target == "沒存到"  # 記憶體裡的譯文沒被舊版換掉
+
+
+def test_broken_preview_json_uses_defaults(win):
+    (win.project.root / "preview.json").write_text('{"size": 3', encoding="utf-8")  # 寫到一半
+    win.open_project(win.project.root)
+    assert win.preview.settings["size"] == win.preview.DEFAULTS["size"]
+
+
+def test_merge_mismatch_not_duplicated(win, qtbot, tmp_path):
+    from galtl.gui.merge import MergeDialog
+    other = Project.load(win.project.root)
+    other.entries[0].source = "別的版本"
+    other.entries[0].set_target("譯文", "A")
+    other.export_translations(tmp_path / "a.galtr", "A")
+    for _ in range(2):
+        dlg = MergeDialog(win.project, win)
+        qtbot.addWidget(dlg)
+        dlg.add_pack(str(tmp_path / "a.galtr"))
+        s = dlg.run_merge()
+        dlg.reject()
+    assert len(s.mismatched) == 1

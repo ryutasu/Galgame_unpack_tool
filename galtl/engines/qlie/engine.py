@@ -217,8 +217,7 @@ class QlieEngine(Engine):
                 self.report(f"解包 {f.name}", n / len(files))
                 p = self._open(game_dir, f.name)
                 if p.patched and not self.options.get("allow_patched"):
-                    raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包"
-                                     "（套用過成品的話先「還原遊戲原檔」）")
+                    raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包")
                 packs.append({"name": f.name, "sha1": _sha1(f)})
                 for i, e in enumerate(p.entries):
                     low = e.name.lower()
@@ -230,7 +229,7 @@ class QlieEngine(Engine):
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         dst.write_bytes(p.read(e))
                         scripts[e.name] = f.name
-        finally:  # 不留著遊戲封包的 mmap（Windows 上會鎖住檔案，套用成品時覆蓋不了）
+        finally:  # 不留著遊戲封包的 mmap（Windows 上會鎖住檔案，之後換檔會失敗）
             for p in self.__dict__.pop("_packs", {}).values():
                 p.close()
         if not scripts:
@@ -393,8 +392,8 @@ class QlieEngine(Engine):
         with tempfile.TemporaryDirectory() as tmp:
             for pack_name in sorted(set(state["scripts"].values())):
                 src = game_dir / "GameData" / pack_name
-                if _sha1(src) != sha.get(pack_name):  # 多半是已「套用到遊戲」；成品仍以解包時的原文產生，不必重新解包
-                    problems.append(f"GameData/{pack_name}：遊戲裡的檔案已不是解包時的原版（可能已套用成品），"
+                if _sha1(src) != sha.get(pack_name):  # 成品仍以解包時的原文產生，不必重新解包
+                    problems.append(f"GameData/{pack_name}：遊戲裡的檔案已被換成漢化後的版本，"
                                     "略過原樣重建檢查；不需要重新解包")
                     continue
                 p = self._open(game_dir, pack_name)

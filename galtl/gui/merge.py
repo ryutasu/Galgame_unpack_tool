@@ -196,7 +196,8 @@ class MergeDialog(QDialog):
         if old:  # 上次未決的衝突留著（同一句這次又有衝突就用新的，候選比較完整）
             ids = {c.id for c in s.conflicts}
             s.conflicts = [c for c in old.conflicts if c.id not in ids] + s.conflicts
-            s.mismatched = old.mismatched + s.mismatched
+            seen = {(m.id, m.origin) for m in s.mismatched}  # 同一來源再合併一次不要重複列
+            s.mismatched = [m for m in old.mismatched if (m.id, m.origin) not in seen] + s.mismatched
             s.unknown = {**old.unknown, **s.unknown}
             s.unaligned = {**old.unaligned, **s.unaligned}
         self.session = s

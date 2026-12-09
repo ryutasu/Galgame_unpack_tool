@@ -8,7 +8,7 @@
 | [`yuris/`](yuris/) | YU-RIS，`.ybn` / `.ypf`（YSTB 字节码） | `decompile_yuris.py`、`extract_text.py` | 催眠委員長、M.C.催眠研究 Case六花 / Case真志保 |
 | [`majiro/`](majiro/) | Majiro，`.mjo`（加解密字节码） | `extract.py`、`mjo_lib.py`、`inspect_mjo.py` | 3つの催眠 |
 | [`kirikiri/`](kirikiri/) | KiriKiri2，加密 `.ks` / `.tjs` | `decrypt_ks.py`、`convert_ks.py`、`key_<slug>.json`（按作登记） | 催眠日記 |
-| [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `bgi_bcs.py`、`verify.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
+| [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `engine.py`（GUI 引擎 `bgi`）、`bgi_arc.py`、`bgi_res.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
 | [`qlie/`](qlie/) | QLIE，`GameData/*.pack`（FilePackVer3.0 加密封包）+ CP932 `.s` | `pack.py`、`engine.py`（GUI 引擎 `qlie`） | 放課後催眠倶樂部3 |
 | [`topcat/`](topcat/) | TOPCAT，`.TCT` | `tct_script.py` | 操心術３ |
 | [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，`.SNX` | `lcse.py` | 大催眠 |
@@ -38,7 +38,7 @@
 - **游戏相关数据一律不进脚本**：能从事物文件推的现推（文件名、顺序、跳转目标），
   推不出的放同目录的 `config_<slug>.json`，用 `--config` 传入。
   现有的：`majiro/config_3tsunosaimin.json`（章节顺序/函数哈希）、
-  `bgi/config_soushinjutsu.json`（命名约定/脚本注释）、`bgi/config_houkago.json`、
+  `bgi/config_*.json`（GUI 选用的游戏名与备注）、
   `kirikiri/key_saiminnikki.json`（密钥表）、`lcse/config_daisaimin.json`（脚本注释）、
   `med/config_saiminz.json`（Fudegaki 密钥）。
 - **产物文件名一律 ASCII**，游戏名、章节名这类中文（日文）只出现在文件内容里：
