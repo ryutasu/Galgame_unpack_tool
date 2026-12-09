@@ -71,7 +71,7 @@ def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options
     if old:
         entries = merge(old.entries, entries)
     step("儲存專案中…", None)
-    p = Project(root, cls.name, str(game_dir), options, entries)
+    p = Project(root, cls.name, str(game_dir), options, entries, old.members if old else [])
     p.save()
     return p
 

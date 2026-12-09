@@ -23,3 +23,26 @@ preview.json
 *.exe
 *.ogg
 *.wav
+*.pack
+font/
+game_backup/
+# 常見遊戲封包、腳本、圖片（真實遊戲資料不進倉庫；測試請在程式裡自製假資料）
+*.pak
+*.dat
+*.ypf
+*.ybn
+*.mjo
+*.snx
+*.psb
+*.scn
+*.ks
+*.tjs
+*.tlg
+*.dpng
+*.b
+*.fkey
+*.png
+*.jpg
+*.bmp
+*.ttf
+*.otf

@@ -99,7 +99,7 @@ def entry_line(e: Entry) -> str:
 
 def read_lines(text: str, where: str) -> list[Entry]:
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split("\n"), 1):  # 不用 splitlines：它會在譯文裡的 U+2028 等字元斷行
         if line.strip():
             try:
                 out.append(Entry(**json.loads(line)))
@@ -128,6 +128,8 @@ class Project:
     members: list[str] = field(default_factory=list)  # 漢化組成員名稱；目前使用者見 galtl.settings
 
     def save(self) -> None:
+        if not self.entries and any((self.root / "text").glob("*.jsonl")):
+            raise ValueError("沒有任何條目，拒絕覆蓋既有專案（多半是抽取失敗）")
         self._backup()
         text_dir = self.root / "text"
         text_dir.mkdir(parents=True, exist_ok=True)
@@ -141,11 +143,13 @@ class Project:
             if e.id in seen:
                 raise ValueError(f"重複的條目 ID：{e.id}")
             seen.add(e.id)
-            by_file.setdefault(_scene_file(e.scene), []).append(entry_line(e))
-        for name, lines in by_file.items():
+            # 依 casefold 分組：Windows 不分大小寫，只差大小寫的場景必須寫進同一檔（每行自帶 scene）
+            name = _scene_file(e.scene)
+            by_file.setdefault(name.casefold(), (name, []))[1].append(entry_line(e))
+        for name, lines in by_file.values():
             _write(text_dir / name, "\n".join(lines) + "\n")
         for old in text_dir.glob("*.jsonl"):
-            if old.name not in by_file:
+            if old.name.casefold() not in by_file:
                 old.unlink()
 
     def _backup(self) -> None:
@@ -180,8 +184,8 @@ class Project:
     def import_csv(self, path: Path) -> list[str]:
         """依 id 匯入 target / note / status，只改記憶體，呼叫端再 save()。回傳專案裡找不到的 id。
 
-        status 欄空白或不合法時：有譯文 → translated，沒有 → untranslated；
-        有譯文卻標 untranslated 也升為 translated。原文欄位不匯入。
+        status 欄沒有、空白或不合法時保留原狀態（譯文有改則 reviewed 降為 translated）；有譯文卻是 untranslated 升為 translated，
+        沒譯文則為 untranslated。note 欄存在就照填（空白會清掉備註）。原文欄位不匯入。
         """
         by_id = {e.id: e for e in self.entries}
         unknown = []
@@ -194,13 +198,20 @@ class Project:
                 if e is None:
                     unknown.append(row["id"])
                     continue
-                if (row["target"] or "") != e.target:
+                changed = (row["target"] or "") != e.target
+                if changed:
                     e.target, e.updated = row["target"] or "", now()
-                e.note = row.get("note") or e.note
+                if row.get("note") is not None:
+                    e.note = row["note"]
                 st = row.get("status")
-                if st not in STATUSES or (st == "untranslated" and e.target):
-                    st = "translated" if e.target else "untranslated"
-                e.status = st
+                if st in STATUSES:
+                    e.status = st
+                elif changed and e.status == "reviewed":
+                    e.status = "translated"  # 譯文被改過，校對標記不再成立
+                if e.target and e.status == "untranslated":
+                    e.status = "translated"
+                elif not e.target and e.status != "untranslated":
+                    e.status = "untranslated"
         return unknown
 
     @classmethod
@@ -238,18 +249,21 @@ def _write(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
+_KEPT = ("target", "note", "translator", "updated", "assignee", "comments")
+
+
 def merge(old: list[Entry], new: list[Entry]) -> list[Entry]:
     """重新抽取後合併：以 new 的順序與原文為準，依 id 帶回舊譯文。
 
-    原文沒變 → 保留譯文、狀態、備註；原文變了 → 保留譯文但標 stale；舊條目消失 → 丟棄。
+    原文沒變 → 保留譯文、狀態、備註與協作欄位；原文變了 → 同樣保留但有譯文者標 stale；舊條目消失 → 丟棄。
     新條目的 meta.legacy_id 若對得到舊 id 也算同一條（引擎換 id 格式後的一次性轉換）。
     """
     prev = {e.id: e for e in old}
     out = []
     for e in new:
         p = prev.get(e.id) or prev.get(e.meta.get("legacy_id"))  # 引擎改過 id 格式時，舊 id 放在 meta.legacy_id
-        if p and p.target:
-            status = p.status if p.source == e.source else "stale"
-            e = Entry(**{**asdict(e), "target": p.target, "note": p.note, "status": status})
+        if p:
+            status = p.status if p.source == e.source or not p.target else "stale"
+            e = Entry(**{**asdict(e), **{k: getattr(p, k) for k in _KEPT}, "status": status})
         out.append(e)
     return out
