@@ -49,8 +49,6 @@ class Inject(unittest.TestCase):
         pool = dict(info["pool"])
         got = [pool[s].decode("gbk") for _, s, _ in info["refs"]]
         self.assertEqual(got, ["【太郎さま】", "你好", "message", "那是一个安静的夜晚。", "message"])
-        # 原解包器的台词还原在回写后的文件上照常工作
-        self.assertEqual(len(bgi_bcs.script_of(info)), 3)
 
     def test_charmap(self):
         # 借字：简体「这」CP932 没有，映射成「這」

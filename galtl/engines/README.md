@@ -8,7 +8,7 @@
 | [`yuris/`](yuris/) | YU-RIS，`.ybn` / `.ypf`（YSTB 字节码） | `decompile_yuris.py`、`extract_text.py` | 催眠委員長、M.C.催眠研究 Case六花 / Case真志保 |
 | [`majiro/`](majiro/) | Majiro，`.mjo`（加解密字节码） | `extract.py`、`mjo_lib.py`、`inspect_mjo.py` | 3つの催眠 |
 | [`kirikiri/`](kirikiri/) | KiriKiri2，加密 `.ks` / `.tjs` | `decrypt_ks.py`、`convert_ks.py`、`key_<slug>.json`（按作登记） | 催眠日記 |
-| [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `bgi_bcs.py`、`verify.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
+| [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `engine.py`（GUI 引擎 `bgi`）、`bgi_arc.py`、`bgi_res.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
 | [`qlie/`](qlie/) | QLIE，`GameData/*.pack`（FilePackVer3.0 加密封包）+ CP932 `.s` | `pack.py`、`engine.py`（GUI 引擎 `qlie`） | 放課後催眠倶樂部3 |
 | [`topcat/`](topcat/) | TOPCAT，`.TCT` | `tct_script.py` | 操心術３ |
 | [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，`.SNX` | `lcse.py` | 大催眠 |
