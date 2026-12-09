@@ -112,7 +112,7 @@ def _stand(cfg: dict, args: list[str], chars: dict, mem: dict) -> list:
 class BgiEngine(Engine):
     name = "bgi"
     title = "BGI / Ethornell"
-    out_extras = ("charmap.tsv", "galtl_charmap.json")  # 字型重製表、合併還原用借字表，不隨遊戲交付
+    out_extras = ("charmap.tsv",)  # 字型重製表不隨遊戲交付；galtl_charmap.json 要隨遊戲放，合併時才能還原借字
 
     @classmethod
     def detect(cls, game_dir):

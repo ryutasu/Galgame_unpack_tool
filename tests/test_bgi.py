@@ -658,13 +658,12 @@ def test_reextract_translated_game(tmp_path):
     cmap = str.maketrans(json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
     assert [e.source for e in again] == [e.target.translate(cmap) for e in entries]
 
-    # 組長從漢化版資料夾收回譯文：借字表不隨遊戲交付（out_extras），由組員另外提供
+    # 組長從漢化版資料夾收回譯文：借字表隨遊戲放（galtl_charmap.json），from_game 自動讀來還原
     from galtl.collab import from_game
     from galtl.project import Project
-    assert not (tmp_path / "game2" / "galtl_charmap.json").exists()
+    assert (tmp_path / "game2" / "galtl_charmap.json").exists()
     main = Project(tmp_path / "proj", "bgi", entries=eng.extract(work))
-    src = from_game(main, tmp_path / "game2", "組員",
-                    charmap=json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
+    src = from_game(main, tmp_path / "game2", "組員")
     assert src.unaligned == [] and {r.target for r in src.records.values()} == {"这是译文", "名"}
 
 
