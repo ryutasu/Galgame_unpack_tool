@@ -18,7 +18,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractTableModel, QModelIndex, QObject, QRect, QSize, Qt, QThread, QTimer, Signal,
+    QAbstractTableModel, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QThread, QTimer, Signal,
 )
 from PySide6.QtGui import QAction, QColor, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
@@ -37,6 +37,8 @@ from .preview import PreviewPanel
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
 NL = "↵"  # 表格單行編輯，換行以 ↵ 顯示/輸入
 AUTOSAVE_MS = 3000
+PREFETCH = 5  # 預覽圖預載往後幾句
+PIXMAP_CACHE = 120  # 記憶體裡最多留幾張解碼好的預覽圖（800×600 約 2 MB 一張）
 
 
 # ---- 與引擎往返（不碰 Qt，方便測試）；step(階段, 比例或 None) 同 Engine 的 progress ----
@@ -79,6 +81,18 @@ def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
     eng.repack(work, out)
     step("往返校驗中…", None)
     return out, eng.verify(work)
+
+
+# ---- Entry.meta 立繪：字串，或 {"name", "x", "y"}（遊戲解析度像素，圖的左上角） ----
+
+def sprite_name(s) -> str:
+    return s if isinstance(s, str) else (s.get("name") or "")
+
+
+def sprite_pos(s) -> QPoint | None:
+    if isinstance(s, dict) and isinstance(s.get("x"), (int, float)) and isinstance(s.get("y"), (int, float)):
+        return QPoint(int(s["x"]), int(s["y"]))
+    return None
 
 
 # ---- 表格 ----
@@ -654,11 +668,13 @@ class MainWindow(QMainWindow):
     def on_image_loaded(self, name, img):
         self.loader.done(name)
         self.pixmaps[name] = QPixmap.fromImage(img) if img is not None else None
+        while len(self.pixmaps) > PIXMAP_CACHE:  # 最舊的先丟；要再用時引擎的磁碟快取很快
+            del self.pixmaps[next(iter(self.pixmaps))]
         self.update_preview()
 
     def preview_images(self, e: Entry) -> list[str]:
         tb = e.meta.get("textbox") or {}
-        return [n for n in (e.meta.get("bg"), *(e.meta.get("sprites") or []), tb.get("image")) if n]
+        return [n for n in (e.meta.get("bg"), *map(sprite_name, e.meta.get("sprites") or []), tb.get("image")) if n]
 
     def update_preview(self, cur=None, _=None):
         cur = cur if cur is not None else self.table.currentIndex()
@@ -669,16 +685,22 @@ class MainWindow(QMainWindow):
         tb = m.get("textbox") or {}
         rect = tb.get("rect")
         missing = [n for n in self.preview_images(e) if n not in self.pixmaps]
-        if missing and self.engine:
-            self.loader.request(type(self.engine), self.project.options, self.project.root / "work", missing)
+        # 這句的圖優先，再預載前 1 句、後 PREFETCH 句會用到的圖（翻譯多半往下走）
+        r, rows = cur.row(), self.model.rows
+        ahead = [n for i in (*range(r + 1, min(r + 1 + PREFETCH, len(rows))), r - 1) if i >= 0
+                 for n in self.preview_images(rows[i]) if n not in self.pixmaps]
+        want = list(dict.fromkeys(missing + ahead))
+        if want and self.engine:
+            self.loader.request(type(self.engine), self.project.options, self.project.root / "work", want)
         get = self.pixmaps.get  # 還沒載好的先不畫，載好會再呼叫一次
         self.preview.set_scene(
             e.source, e.target, e.speaker,
             bg=get(m.get("bg")),
-            sprites=[pm for pm in map(get, m.get("sprites") or []) if pm],
+            sprites=[(get(sprite_name(s)), sprite_pos(s)) for s in m.get("sprites") or [] if get(sprite_name(s))],
             box_image=get(tb.get("image")),
             box_rect=QRect(*rect) if rect and len(rect) == 4 else None,
-            has_voice=bool(m.get("voice")), loading=bool(missing))
+            has_voice=bool(m.get("voice")), loading=bool(missing),
+            screen=m["screen"] if len(m.get("screen") or ()) == 2 else None)
 
     def play_voice(self, row=None):
         row = self.table.currentIndex().row() if row is None else row

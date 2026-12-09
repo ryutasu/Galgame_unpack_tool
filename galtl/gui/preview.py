@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QFileDialog, QFontComboBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
@@ -57,7 +57,8 @@ class GameCanvas(QWidget):
         self.max_lines = 3
         self.text = self.speaker = ""
         self.bg: QPixmap | None = None
-        self.sprites: list[QPixmap] = []
+        self.sprites: list[tuple[QPixmap, QPoint | None]] = []  # (圖, 左上角座標；None = 自動排列)
+        self.screen: tuple[int, int] | None = None   # 引擎給的解析度，優先於使用者設定
         self.box_image: QPixmap | None = None
         self.box_rect: QRect | None = None          # 引擎給的對話框位置；None = 依文字區域推算
         self.loading = False                         # 資源還在背景解碼
@@ -82,7 +83,7 @@ class GameCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
         p.fillRect(self.rect(), QColor("#0f1020"))
-        rw, rh = self.res
+        rw, rh = self.screen or self.res
         s = min(self.width() / rw, self.height() / rh)
         p.translate((self.width() - rw * s) / 2, (self.height() - rh * s) / 2)
         p.scale(s, s)
@@ -97,12 +98,18 @@ class GameCanvas(QWidget):
             g.setColorAt(1, QColor("#17182a"))
             p.fillRect(screen, g)
 
-        for i, sp in enumerate(self.sprites):  # 由後往前，沿畫面寬度平均站位，腳底貼齊下緣
+        n_auto = sum(pos is None for _, pos in self.sprites)
+        i = 0
+        for sp, pos in self.sprites:  # 由後往前
             if sp.isNull():
                 continue
+            if pos is not None:  # 引擎給了座標：原尺寸畫在該位置
+                p.drawPixmap(pos, sp)
+                continue
+            i += 1  # 沒座標：沿畫面寬度平均站位，腳底貼齊下緣
             h = int(rh * 0.92)
             w = int(sp.width() * h / max(sp.height(), 1))
-            cx = rw * (i + 1) / (len(self.sprites) + 1)
+            cx = rw * i / (n_auto + 1)
             p.drawPixmap(QRect(int(cx - w / 2), rh - h, w, h), sp)
 
         text, box = self.frame()
@@ -288,13 +295,21 @@ class PreviewPanel(QWidget):
 
     # ---- 內容 ----
     def set_scene(self, source="", target="", speaker="", bg=None, sprites=(), box_image=None, box_rect=None,
-                  has_voice=False, loading=False):
-        """引擎資源優先；引擎沒給對話框底圖時用使用者手動指定的。"""
+                  has_voice=False, loading=False, screen=None):
+        """引擎資源優先；引擎沒給對話框底圖時用使用者手動指定的。
+
+        sprites：[(QPixmap, QPoint 或 None)]；screen：引擎給的 (寬, 高)，有就蓋過使用者的解析度。
+        """
         self.source, self.target = source, target
-        if self.res_auto and bg is not None and not bg.isNull():
+        for box in (self.res_w, self.res_h):
+            box.setEnabled(screen is None)
+            box.setToolTip("由引擎提供" if screen else "")
+        if screen:
+            self.res_auto = False
+        elif self.res_auto and bg is not None and not bg.isNull():
             self.adopt_resolution(bg.width(), bg.height())
         c = self.canvas
-        c.speaker, c.bg, c.sprites = speaker, bg, list(sprites)
+        c.speaker, c.bg, c.sprites, c.screen = speaker, bg, list(sprites), tuple(screen) if screen else None
         c.box_image = box_image or self.manual_box
         c.box_rect = box_rect
         c.loading = loading
