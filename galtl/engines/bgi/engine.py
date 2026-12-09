@@ -170,6 +170,7 @@ class BgiEngine(Engine):
             self.report(f"自動推預覽設定失敗（{type(e).__name__}），預覽不填語音/背景/立繪", None)
             info["preview"] = {}
         (work_dir / "bgi.json").write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        self.__dict__.pop("_info_key", None)  # 兩次寫入可能落在同一個時間戳（Windows），_info 的快取會留著沒有 preview 的舊版
         self.report("解包完成", 1.0)
 
     def _auto_preview(self, work_dir):
