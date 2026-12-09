@@ -337,6 +337,20 @@ def test_export_full_game(tmp_path):
     assert not [f for f in (tmp_path / "dest2").rglob("*") if f.is_file()]
 
 
+def test_export_copies_font_folder(tmp_path):
+    game, out = tmp_path / "game", tmp_path / "proj" / "out"
+    for d in (game, out, tmp_path / "proj" / "font" / "sub"):
+        d.mkdir(parents=True)
+    (game / "game.exe").write_bytes(b"exe")
+    export_game(game, out, tmp_path / "plain")
+    assert not (tmp_path / "plain" / "漢化字型").exists()  # font/ 沒檔案就不建
+    (tmp_path / "proj" / "font" / "借字.ttf").write_bytes(b"ttf")
+    (tmp_path / "proj" / "font" / "sub" / "OFL.txt").write_bytes(b"ofl")
+    export_game(game, out, tmp_path / "rel")
+    assert (tmp_path / "rel" / "漢化字型" / "借字.ttf").read_bytes() == b"ttf"
+    assert (tmp_path / "rel" / "漢化字型" / "sub" / "OFL.txt").read_bytes() == b"ofl"
+
+
 def test_translator_name_context_comments_and_filter(win, qtbot, monkeypatch):
     settings.set_user_name("")
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("小明", True))

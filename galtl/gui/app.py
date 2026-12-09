@@ -138,6 +138,9 @@ def preset_matches(label: str, data: dict, game: Path) -> bool:
 # ---- 成品與輸出（原遊戲資料夾一律不動） ----
 
 
+FONT_DIR = "漢化字型"
+
+
 def _files(root: Path, skip=()) -> list[Path]:
     return sorted(p.relative_to(root) for p in root.rglob("*")
                   if p.is_file() and p.relative_to(root).parts[0] not in skip)
@@ -165,6 +168,8 @@ class Cancelled(Exception):
 def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=()) -> int:
     """把遊戲資料夾完整複製到 dest，再以成品覆蓋同名檔，得到可直接執行的漢化版。
 
+    專案有 font/ 時一併複製到 dest/漢化字型/。
+
     dest 裡既有的檔案只會被同名檔覆蓋，其他一律不動。回傳複製的位元組數。
     step 由 Task 提供；使用者按取消時它會丟 Cancelled。
     """
@@ -177,6 +182,9 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extr
         raise ValueError("輸出位置不能在專案資料夾裡，請另選一個資料夾。")
     jobs = {r.as_posix(): game / r for r in _files(game) if not excluded(r.as_posix(), exclude)}
     jobs.update({r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
+    font = out.parent / "font"  # 借字字型、授權與安裝說明：玩家要先安裝，交付時跟著遊戲走
+    if font.is_dir():
+        jobs.update({f"{FONT_DIR}/{r.as_posix()}": font / r for r in _files(font)})
     total = sum(src.stat().st_size for src in jobs.values()) or 1
     done = 0
     for rel, src in sorted(jobs.items()):
