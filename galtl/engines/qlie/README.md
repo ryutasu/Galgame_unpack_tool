@@ -79,14 +79,46 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
 
 可行方案（繁簡皆可）：
 
-1. **方案 A：借字表＋重製字型**（現在就能用）。`galtl.engines.bgi.make_charmap(entries)` 產生
-   `{缺字: 借用 CP932 字}`，放進專案 options 的 `charmap`，`inject` 自動替換；
-   `bgi_inject.charmap_table` 輸出給字型重製的對照表。重製的字型安裝後，把 `FontName*` 改成該字型名。
-   繁體多數字在 CP932 內，缺字少；簡體缺字多但碼位（約 6,600）一般夠用。細節見
-   `galtl/engines/bgi/CHINESE_DISPLAY.md`。
-2. **方案 B：點陣字型 `.of`**。fontdata.dat 原生支援自訂點陣字型，推測可不安裝字型、隨封包發佈
-   （仍需借字表，`.of` 格式待逆向）。
+1. **方案 A：借字表＋借字字型**（已實作，建議第一版用這個）。
+2. **方案 B：點陣字型 `.of`**（評估後暫不採用，見下）。
 3. **方案 C：SJIS 隧道＋UIF 注入 DLL**。不佔用真實字、用一般中文字型，設計同 BGI 文件；
    需實機確認 QLIE 的繪字路徑被攔到。
 
-建議：第一版走方案 A（譯文含缺字時 `verify` 會列出），並用實機確認字型設定的改法；長期評估 C。
+### 方案 A 的完整步驟
+
+1. 產生借字表：`galtl.engines.bgi.make_charmap(entries)` 得到 `{原字: 借用 CP932 字}`，
+   放進專案 options 的 `charmap`；`inject` 會自動替換，替換後仍無法編碼的條目由 `verify` 列出。
+2. 指定字型名：專案 options 加 `"font_name": "GalTL Gothic"`（**只能用 CP932 字，建議英數**，
+   遊戲以 ANSI 把字型名交給 Windows）。
+3. `repack`：除了含劇本的封包，還會重建含 `misc\ConfigDefault.txt` 的封包（本作為 `data7.pack`），
+   把 `FontName0`〜`FontName7` 改成上面的名字；另輸出 `galtl_charmap.json`。成品：
+   ```
+   out/GameData/data5.pack         劇本
+   out/GameData/data7.pack         預設設定（字型名）
+   out/galtl_charmap.json          借字表
+   ```
+4. 產生借字字型（選一套有授權可再發佈的中文字型當底，繁中用繁體字型、簡中用簡體字型）：
+   ```
+   pip install "galtl[font]"
+   python -m galtl.tools.fontgen 中文字型.ttf out/galtl_charmap.json -o GalTLGothic.ttf --family "GalTL Gothic"
+   ```
+   `--family` 必須和 `font_name` 一字不差。TTC 用 `--index` 選字型；OTF（CFF 外框）輸出請用 `.otf`。
+   工具只改 cmap（借用字碼位指向原字的字形）、改家族名，並宣告支援日文字碼頁，避免遊戲以
+   SHIFTJIS_CHARSET 建字型時被 Windows 換掉。底字型沒有的原字會列出來，遊戲裡會顯示成借用字。
+5. 玩家端：
+   - 把 `out/` 內容覆蓋到遊戲根目錄。
+   - 安裝字型：對 `GalTLGothic.ttf` 按右鍵 →「安裝」（或「為所有使用者安裝」）。
+     這版 exe 沒有載入私有字型的 API（未匯入 `AddFontResourceEx`），所以必須安裝。
+   - 遊戲只在重設設定時讀 `ConfigDefault.txt`。**已經玩過、存過設定的**玩家，要在遊戲設定畫面
+     把字型改成「GalTL Gothic」，或回復預設設定（待實機確認選單位置）。
+
+> 待實機確認：字型名改了之後 `fontdata.dat` 的 `system_fix` 是否就用 `FontName*` 指定的字型；
+> 字型名不是等寬字型時排版是否正常。
+
+### 方案 B（點陣字型 `.of`）評估結論：暫不採用
+
+- 好處：字型隨封包發佈，玩家不用安裝字型，也不受系統字型替換影響。
+- 但本作封包裡**沒有任何 `.of` 範例**，格式沒有公開文件，GARbro 也不支援；要做得先逆向 exe 的讀取程式，
+  且點陣字是固定大小，遊戲設定的字級、反鋸齒（`FontAA*`）可能失效，等於另做一套字型產生器。
+- 方案 A 的「需要安裝字型」可用安裝說明或 UIF 的 Font Manager（載入不安裝的字型檔）解決，成本低很多。
+- 結論：先用方案 A 出第一版；方案 B 只有在實機發現系統字型路線不可靠（例如字型被替換、排版錯亂）時才值得投入。

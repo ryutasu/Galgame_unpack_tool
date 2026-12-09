@@ -19,6 +19,8 @@ repack 把改過的腳本寫回它們原本所在的封包，以「相對遊戲�
 options：
     scripts   要抽取的腳本目錄前綴（不分大小寫），預設 ["senario\\\\", "scenario\\\\"]
     charmap   借字表 {缺字: 借用 CP932 字}，見 galtl/engines/bgi/CHINESE_DISPLAY.md 與本目錄 README
+    font_name 遊戲用的字型名（例如 galtl.tools.fontgen 產生的借字字型）：repack 會一併重建
+              含 misc\\ConfigDefault.txt 的封包，把 FontName0〜7 改成它
 """
 from __future__ import annotations
 
@@ -313,6 +315,10 @@ class QlieEngine(Engine):
             new = work_dir / "scripts" / path
             if new.is_file() and new.read_bytes() != (work_dir / "orig" / path).read_bytes():
                 changed.setdefault(pack_name, {})[name] = new.read_bytes()
+        font = self.options.get("font_name")
+        if font:
+            pack_name, name, body = self._font_config(game_dir, state, font)
+            changed.setdefault(pack_name, {})[name] = body
         if not changed:
             raise ValueError("沒有任何改動的腳本，先 inject")
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
@@ -323,6 +329,26 @@ class QlieEngine(Engine):
             self.report(f"重建 GameData/{pack_name}", n / len(changed))
             qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)
         self.report("封包完成", 1.0)
+
+    def _font_config(self, game_dir: Path, state: dict, font: str) -> tuple[str, str, bytes]:
+        """預設設定檔（misc\\ConfigDefault.txt）的 FontName0〜7 全改成 font。
+
+        遊戲重設設定（Misc_Config_Reset，推測含第一次啟動）時讀這個檔；字型名以 CP932 交給 CreateFontIndirectA。
+        """
+        try:
+            enc = font.encode("cp932")
+        except UnicodeEncodeError:
+            raise ValueError(f"字型名「{font}」不是 CP932 能表示的字，遊戲無法指定；請用英數字型名") from None
+        key = next((k for k in state["index"] if k.endswith("configdefault.txt")), None)
+        if key is None:
+            raise ValueError("封包裡找不到 ConfigDefault.txt，無法自動設定字型")
+        pack_name, i = state["index"][key]
+        p = self._open(game_dir, pack_name)
+        e = p.entries[i]
+        body, n = re.subn(rb"(?m)^(FontName\d+=)[^\r\n]*", lambda m: m.group(1) + enc, p.read(e))
+        if not n:
+            raise ValueError(f"{e.name} 裡沒有 FontName 設定")
+        return pack_name, e.name, body
 
     def verify(self, work_dir):
         """不改譯文時：腳本回寫與原檔一致；含腳本的封包原樣重建逐位元組一致；改過的腳本加密後讀得回來。"""

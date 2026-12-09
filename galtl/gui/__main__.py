@@ -19,9 +19,13 @@ def self_test() -> int:
     with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
         child = pool.submit(engine_names).result(timeout=120)
     from PySide6.QtMultimedia import QMediaPlayer  # noqa: F401  確認多媒體模組有打包進去
+    import tempfile
+    from galtl.tools import fontgen
+    with tempfile.TemporaryDirectory() as tmp:
+        font_ok = fontgen.self_check(tmp)  # fontTools 的表格模組是動態載入，確認有打包進去
     MainWindow().close()
-    print("engines", names, "presets", presets, "child", child)
-    return 0 if names and names == child and any(presets.values()) else 1
+    print("engines", names, "presets", presets, "child", child, "fontgen", font_ok)
+    return 0 if names and names == child and any(presets.values()) and font_ok else 1
 
 
 def main() -> int:

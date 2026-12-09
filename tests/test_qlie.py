@@ -102,7 +102,8 @@ def game(tmp_path):
     sprite = _dpng(8, 5, [(2, 0, 6, 3, _png(6, 3, px[:72], [4, 1, 3])), (2, 3, 6, 2, _png(6, 2, px[72:], [2, 4]))])
     build_pack(g / "GameData" / "data1.pack", {
         "画像\\bg01_0.png": b"\x89PNG fake", "立ち絵\\あい_中_笑顔_通常_1_通常_制服.png": sprite,
-        "ボイス\\aaa_0001.ogg": b"OggS fake"})
+        "ボイス\\aaa_0001.ogg": b"OggS fake",
+        "misc\\ConfigDefault.txt": "//設定\r\nFontName0=ＭＳ ゴシック\r\nFontName1=ＭＳ ゴシック\r\nFontAA0=2\r\n".encode("cp932")})
     return g, px
 
 
@@ -233,3 +234,21 @@ def test_real_game(tmp_path):
     (tmp_path / "w2").mkdir()
     eng2.unpack(done, tmp_path / "w2")
     assert [e.id for e in eng2.extract(tmp_path / "w2")] == [e.id for e in entries]
+
+
+def test_font_name_rewrites_config(game, tmp_path):
+    g, _ = game
+    work, out = tmp_path / "work", tmp_path / "out"
+    work.mkdir()
+    eng = engine.get("qlie")({"font_name": "GalTL Gothic"})
+    eng.unpack(g, work)
+    eng.inject(work, eng.extract(work))
+    eng.repack(work, out)  # 沒改腳本、只改字型：只重建含設定檔的封包
+    assert sorted(p.name for p in (out / "GameData").iterdir()) == ["data1.pack"]
+    q = qp.Pack(out / "GameData" / "data1.pack", KEY_FILE, GAME_KEY)
+    cfg = q.read(next(e for e in q.entries if e.name.endswith("ConfigDefault.txt"))).decode("cp932")
+    q.close()
+    assert cfg == "//設定\r\nFontName0=GalTL Gothic\r\nFontName1=GalTL Gothic\r\nFontAA0=2\r\n"
+    eng.options["font_name"] = "这"  # CP932 沒有，遊戲無法指定
+    with pytest.raises(ValueError):
+        eng.repack(work, out)
