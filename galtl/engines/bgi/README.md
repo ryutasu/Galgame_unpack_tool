@@ -243,18 +243,52 @@ _unpacked/
   `meta.role`：`name` / `dialogue` / `other`；`other` 可能是选项、UI，也可能是参数（窗口位置「中」等），确认用途再译。
 - `repack` 默认输出**散文件**：引擎会优先读游戏根目录里的同名文件，直接丢进去就生效，不必重封包。
   `options.repack = "arc"` 时重建整个 `.arc`（未改的条目按原字节保留，改过的脚本以不压缩形式写入）。
-- **未实作**：`DSC FORMAT 1.00` 解压。若 `.arc` 里的脚本是 DSC 压缩的，`unpack` 会报错，
-  先用 GARbro 解出脚本放到游戏根目录。
+- `bgi_res.py`：`DSC FORMAT 1.00` 解压（`.arc` 里压缩的脚本 `unpack` 会自动解开）、
+  `CompressedBG___` v1 与无标头 BGI 位图转 PNG、`bw  ` 语音剥头成 OGG。CompressedBG v2（DCT）未支持。
+  纯 Python，1280×720 的 CBG 约需数秒，`resource()` 转好会缓存在 `work_dir/res/`。
+
+### 预览（`Entry.meta` 的 voice / bg / sprites）
+
+各作的指令名不同，靠 `options.preview` 设定；没设就不填，不猜：
+
+```json
+{"preview": {"voice": ["PlayVoice"], "bg": ["BgLoad"], "sprite": ["CgLoad"], "sprite_clear": ["CgClear"]}}
+```
+
+指令名是脚本里被引用的函式名字串，参数取它前一个字串引用；每句台词记下当时的语音、背景、立绘（由后往前）。
+指令名可以从 `bgi_bcs.py` 产出的 `<脚本>.txt` 引用序列里找。
 
 ### 中文显示
 
-`options.encoding` / `options.charmap`：
+见 [CHINESE_DISPLAY.md](CHINESE_DISPLAY.md)：方案 A（CP932 借字表，已实作：`make_charmap` 自动产生、
+`inject` 自动套用、`verify` 列出缺字、`charmap_table` 输出字型重制表）与方案 C（SJIS 隧道＋注入 DLL，设计与调查）。
+GBK 改 exe 的做法每作要逆向，不列为主线。
 
-1. **CP932 + 借字（默认，免改 exe）**：译文仍用 CP932，CP932 没有的简体字用 `charmap` 换成日文汉字（这→這）。
-   零风险，缺点是字形是日文汉字/繁体。社区的 BGI V1 汉化工具箱走的也是这条路。
-2. **GBK（`encoding="gbk"`）**：要改 exe：`CreateFontA` 的 charset 0x80→0x86，以及引擎自己的
-   Shift-JIS 首字节判断（0x81–0x9F、0xE0–0xFC）要放宽到 0x81–0xFE，否则会断字。每作地址不同，需逆向。
-3. **SJIS 隧道 + 注入 DLL**（如 UniversalInjectorFramework）：把 CP932 没有的字编码到未用的 SJIS 码位，
-   DLL 在绘字 API 处换回真正的字，并可替换字体。不改 exe，但要随补丁发 DLL。
+### 真实游戏验证（2026-12-09，放課後催眠倶樂部）
 
-以上全部**尚未用真实游戏验证**（合成数据测试见 `tests/test_bgi.py`）。
+| 项目 | 结果 |
+|---|---|
+| `.arc` 索引 / 读写 | 15 个封包（全为 PackFile）读回再写出逐字节一致 |
+| DSC 解压 | 脚本 40 个（data01110 / data01990）、sysgrp 位图均正确解出 |
+| 抽取 | 40 脚本、6,562 条（台词 6,327、名字 113、其他 122）；原工具统计 9,373 行 / 31 场景标签与 README 一致 |
+| 往返 | 不改译文时 40 个脚本逐字节一致，`verify` 无问题（修正了空字串引用，见下） |
+| 图片 | CompressedBG v1 全部可解（背景 800×600、立绘 651×610 等），sysgrp 为 DSC 包的原始位图 |
+| 语音 | `bw  ` 剥头后为结构完整的 Ogg Vorbis |
+| 预览 | `config_houkago.json` 的 `preview`：台词 6,327 条 bg 填充 100%、voice 34%（有配音的句子全数对上）；立绘未填 |
+
+修正：`message(语音, 名字, 正文)` 的语音与名字常是**空字串**，也被 `0x03` 引用。旧版回写会挪动它们的偏移，
+现在 `parse` 另给 `erefs`，`inject` 一并改写。
+
+**未验证**：游戏能否正确执行回写后的脚本（这里不能跑 Windows 游戏）、重建 `.arc` 时未压缩的脚本引擎是否接受、
+CompressedBG v2、BSE 加密。
+
+### 在 Windows 上实测
+
+1. 先备份整个游戏资料夹。
+2. 在工具里改一句台词（例如第一章开头），执行回写与输出（`repack` 默认散档）。
+3. 把输出资料夹里的无扩展名脚本档（例如 `s1_010`）复制到游戏根目录（与 `Houkago.exe` 同层）。
+4. 启动游戏、开新游戏，看改过的句子是否显示、前后台词与语音是否正常、选项能否正常进入分支。
+5. 再试 `.arc` 模式：删掉第 3 步的散档，用输出的 `data01990.arc` 覆盖原档后重复第 4 步。
+6. 回报：是否正常、有无乱码或当掉；有问题时附上改了哪一句（条目 ID）。
+
+合成数据测试见 `tests/test_bgi.py`；设环境变量 `BGI_GAME_DIR=<游戏资料夹>` 会多跑一项真实游戏往返测试。

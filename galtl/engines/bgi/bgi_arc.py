@@ -30,25 +30,40 @@ class ArcError(Exception):
     pass
 
 
-def read(data):
-    """bytes -> [(名字, 内容 bytes)]，保持索引顺序。"""
-    ver = next((v for v in (V1, V2) if data.startswith(v[0])), None)
+def _index(head, total):
+    """索引 bytes（至少含完整索引）+ 檔案總長 -> [(名字, 絕對偏移, 大小)]。"""
+    ver = next((v for v in (V1, V2) if head.startswith(v[0])), None)
     if not ver:
         raise ArcError("不是 BGI .arc（magic 不符）")
     magic, nlen, esz = ver
-    n = struct.unpack_from("<I", data, 12)[0]
+    n = struct.unpack_from("<I", head, 12)[0]
     dbase = 16 + n * esz
-    if dbase > len(data):
+    if dbase > total or dbase > len(head):
         raise ArcError("索引越界")
     out = []
     for i in range(n):
         e = 16 + i * esz
-        name = data[e:e + nlen].split(b"\x00")[0].decode("cp932")
-        off, size = struct.unpack_from("<II", data, e + nlen)
-        if dbase + off + size > len(data):
+        name = head[e:e + nlen].split(b"\x00")[0].decode("cp932")
+        off, size = struct.unpack_from("<II", head, e + nlen)
+        if dbase + off + size > total:
             raise ArcError(f"{name}: 数据越界")
-        out.append((name, data[dbase + off:dbase + off + size]))
+        out.append((name, dbase + off, size))
     return out
+
+
+def read(data):
+    """bytes -> [(名字, 内容 bytes)]，保持索引顺序。"""
+    return [(n, data[o:o + s]) for n, o, s in _index(data, len(data))]
+
+
+def index(path):
+    """只讀索引，不載入資料：[(名字, 絕對偏移, 大小)]。大封包預覽時用。"""
+    with open(path, "rb") as f:
+        head = f.read(16)
+        esz = V1[2] if head.startswith(V1[0]) else V2[2]
+        if len(head) == 16:
+            head += f.read(struct.unpack_from("<I", head, 12)[0] * esz)
+    return _index(head, os.path.getsize(path))
 
 
 def write(entries, v1=False):

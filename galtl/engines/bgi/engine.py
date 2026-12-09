@@ -3,12 +3,18 @@
 work_dir 佈局：
     orig/<腳本名>      解出的原始腳本（extract / inject 永遠以它為準，所以 id 穩定）
     scripts/<腳本名>   注入譯文後的腳本
-    bgi.json           每個腳本來自哪個 .arc（repack 為 arc 模式時用）
+    res/               resource() 轉好的預覽檔（PNG / OGG）快取
+    bgi.json           遊戲目錄、腳本來源 .arc、全部 .arc 條目索引
+    missing.json       上次 inject 時無法編碼而保留原文的條目 {id: 缺字}
 
 options：
     encoding  譯文編碼，預設 "cp932"（見 README「中文顯示」）
-    charmap   {"简": "簡", ...} 借字表，編碼前替換
+    charmap   {"简": "褜", ...} 借字表，編碼前替換；可用 make_charmap() 依譯文產生
     repack    "loose"（預設，輸出散檔，放進遊戲根目錄即生效）或 "arc"（重建 .arc）
+    preview   預覽指令對應表，各作不同，沒設就不填 meta 的 voice / bg / sprites：
+              {"voice": [["message", 3]], "bg": ["bg"], "sprite": [...], "sprite_clear": ["AllClear"]}
+              指令名是腳本裡被引用的函式名字串；["指令", n] 表示參數取指令前第 n 個字串引用
+              （含空字串），只寫指令名等於 n=1。台詞的快照在 "message" 指令處取。
 """
 from __future__ import annotations
 
@@ -17,11 +23,27 @@ from pathlib import Path
 
 from ...engine import Engine, register
 from ...project import Entry
-from . import bgi_arc, bgi_bcs, bgi_inject
+from . import bgi_arc, bgi_bcs, bgi_inject, bgi_res
+
+_ARC_MAGICS = (bgi_arc.V1[0], bgi_arc.V2[0])
 
 
-def _is_bcs(body: bytes) -> bool:
-    return body.startswith(bgi_bcs.MAGIC)
+def _script_body(body: bytes) -> bytes | None:
+    """條目若是 BCS（可能包在 DSC 裡）回傳腳本 bytes，否則 None。只解壓開頭來辨認。"""
+    if body.startswith(bgi_bcs.MAGIC):
+        return body
+    if body.startswith(bgi_res.DSC_MAGIC):
+        try:
+            if bgi_res.dsc_decompress(body, limit=len(bgi_bcs.MAGIC)) == bgi_bcs.MAGIC:
+                return bgi_res.dsc_decompress(body)
+        except bgi_res.ResError:
+            pass
+    return None
+
+
+def make_charmap(entries: list[Entry], encoding: str = "cp932") -> dict[str, str]:
+    """依全部條目（原文 + 譯文）產生借字表，結果放進 options["charmap"]；字型重製表用 bgi_inject.charmap_table。"""
+    return bgi_inject.build_charmap([t for e in entries for t in (e.source, e.target)], encoding)
 
 
 @register
@@ -31,10 +53,9 @@ class BgiEngine(Engine):
 
     @classmethod
     def detect(cls, game_dir):
-        game_dir = Path(game_dir)
-        for f in game_dir.glob("*.arc"):
+        for f in Path(game_dir).glob("*.arc"):
             with open(f, "rb") as fh:
-                if fh.read(12) in (bgi_arc.V1[0], bgi_arc.V2[0]):
+                if fh.read(12) in _ARC_MAGICS:
                     return 0.9
         return 0.0
 
@@ -42,50 +63,84 @@ class BgiEngine(Engine):
         game_dir, work_dir = Path(game_dir), Path(work_dir)
         orig = work_dir / "orig"
         orig.mkdir(parents=True, exist_ok=True)
-        src, packed = {}, 0
-        for arc in sorted(game_dir.glob("*.arc")):
-            data = arc.read_bytes()
-            if not data.startswith((bgi_arc.V1[0], bgi_arc.V2[0])):
-                continue
-            for name, body in bgi_arc.read(data):
-                if _is_bcs(body):
-                    (orig / name).write_bytes(body)
-                    src[name] = arc.name
-                elif bgi_arc.kind(body) == "DSC FORMAT 1.00":
-                    packed += 1
+        arcs = [a for a in sorted(game_dir.glob("*.arc")) if a.open("rb").read(12) in _ARC_MAGICS]
+        src, index = {}, {}
+        for n, arc in enumerate(arcs):
+            self.report(f"解包 {arc.name}", n / max(len(arcs), 1))
+            with open(arc, "rb") as fh:
+                for name, off, size in bgi_arc.index(arc):
+                    index[name.lower()] = [arc.name, off, size]
+                    fh.seek(off)
+                    if fh.read(16) not in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
+                        continue
+                    fh.seek(off)
+                    body = _script_body(fh.read(size))
+                    if body:
+                        (orig / name).write_bytes(body)
+                        src[name] = arc.name
         # 遊戲根目錄裡的散檔優先於 .arc（引擎本身也是這樣讀）
         for f in game_dir.iterdir():
-            if f.is_file() and f.suffix == "" and _is_bcs(f.open("rb").read(28)):
-                (orig / f.name).write_bytes(f.read_bytes())
-                src[f.name] = ""
-        (work_dir / "bgi.json").write_text(
-            json.dumps({"game_dir": str(game_dir), "source": src}, ensure_ascii=False, indent=1), encoding="utf-8")
+            if f.is_file() and f.suffix == "" and f.open("rb").read(16) in (bgi_bcs.MAGIC[:16], bgi_res.DSC_MAGIC):
+                body = _script_body(f.read_bytes())
+                if body:
+                    (orig / f.name).write_bytes(body)
+                    src[f.name] = ""
+        (work_dir / "bgi.json").write_text(json.dumps(
+            {"game_dir": str(game_dir), "source": src, "index": index}, ensure_ascii=False), encoding="utf-8")
+        self.report("解包完成", 1.0)
         if not src:
-            # shortcut: DSC FORMAT 1.00 解壓還沒實作，拿到真實樣本後補；先用 GARbro 解出腳本放進遊戲根目錄
-            raise bgi_arc.ArcError(
-                "找不到未壓縮的 BurikoCompiledScript；腳本可能是 DSC 壓縮，"
-                f"請先用 GARbro 解出放到遊戲根目錄再試（DSC 壓縮條目 {packed} 個）")
+            raise bgi_arc.ArcError("找不到 BurikoCompiledScript（.arc 內或遊戲根目錄散檔）")
 
     def _scripts(self, work_dir):
         return sorted((Path(work_dir) / "orig").iterdir())
 
+    def _info(self, work_dir):
+        return json.loads((Path(work_dir) / "bgi.json").read_text(encoding="utf-8"))
+
     def extract(self, work_dir):
         out = []
-        for f in self._scripts(work_dir):
+        scripts = self._scripts(work_dir)
+        cmd_role: dict[str, list] = {}  # 指令名 -> [(角色, 參數位置)]
+        for r, cmds in self.options.get("preview", {}).items():
+            for c in cmds:
+                c, n = (c, 1) if isinstance(c, str) else c
+                cmd_role.setdefault(c, []).append((r, n))
+        for n, f in enumerate(scripts):
+            self.report(f"抽取 {f.name}", n / len(scripts))
             info = bgi_bcs.parse(f.read_bytes())
             pool, refs = dict(info["pool"]), info["refs"]
+            text = {o: bgi_bcs.decode(r) for o, r in pool.items()}
             kinds = {o: bgi_bcs.classify(r) for o, r in pool.items()}
             role, speaker = {}, {}
             for i, (_, soff, _) in enumerate(refs):
                 if kinds[soff] != "text":
                     continue
                 nxt = [refs[j][1] for j in (i + 1, i + 2) if j < len(refs)]
-                cmd = [bgi_bcs.decode(pool[s]) for s in nxt]
+                cmd = [text[s] for s in nxt]
                 if len(nxt) == 2 and kinds[nxt[0]] == "text" and cmd[1] == "message":
                     role.setdefault(soff, "name")
-                    speaker.setdefault(nxt[0], bgi_bcs.decode(pool[soff]))
+                    speaker.setdefault(nxt[0], text[soff])
                 elif cmd[:1] == ["message"]:
                     role[soff] = "dialogue"
+
+            # 依引用順序（含空字串）走一遍，記下每句台詞當下的語音 / 背景 / 立繪
+            seq = sorted(refs + info["erefs"])
+            words = [text.get(soff, "") for _, soff, _ in seq]
+            scene, state = {}, {"voice": None, "bg": None, "sprites": []}
+            for i, w in enumerate(words):
+                for r, n in cmd_role.get(w, ()):
+                    arg = words[i - n] if i >= n else ""
+                    if r == "sprite_clear":
+                        state["sprites"] = []
+                    elif r == "sprite" and arg:
+                        state["sprites"].append(arg)
+                    elif r in ("voice", "bg"):
+                        state[r] = arg or (state[r] if r == "bg" else None)
+                if w == "message" and i and role.get(seq[i - 1][1]) == "dialogue" and seq[i - 1][1] not in scene:
+                    scene[seq[i - 1][1]] = {k: (list(v) if k == "sprites" else v) for k, v in state.items() if v}
+                if w == "message":
+                    state["voice"] = None
+
             seen = set()
             for _, soff, _ in refs:  # 依第一次被引用的順序 = 遊戲內順序
                 if kinds[soff] != "text" or soff in seen:
@@ -93,42 +148,58 @@ class BgiEngine(Engine):
                 seen.add(soff)
                 r = role.get(soff, "other")
                 out.append(Entry(
-                    f"{f.name}#{soff:x}", bgi_bcs.decode(pool[soff]),
+                    f"{f.name}#{soff:x}", text[soff],
                     speaker=speaker.get(soff, "") if r == "dialogue" else "",
-                    scene=f.name, meta={"offset": soff, "role": r},
+                    scene=f.name, meta={"offset": soff, "role": r, **scene.get(soff, {})},
                     note="" if r != "other" else "非台詞（選項/UI/參數），確認用途再譯"))
+        self.report("抽取完成", 1.0)
         return out
 
     def inject(self, work_dir, entries):
         work_dir = Path(work_dir)
         (work_dir / "scripts").mkdir(exist_ok=True)
-        tr: dict[str, dict[int, str]] = {}
-        for e in entries:
-            if e.target:
-                tr.setdefault(e.scene, {})[e.meta["offset"]] = e.target
+        enc = self.options.get("encoding", "cp932")
         charmap = str.maketrans(self.options["charmap"]) if self.options.get("charmap") else None
-        for f in self._scripts(work_dir):
-            new = bgi_inject.inject(f.read_bytes(), tr.get(f.name, {}),
-                                    self.options.get("encoding", "cp932"), charmap)
+        tr: dict[str, dict[int, str]] = {}
+        missing = {}
+        for e in entries:
+            if not e.target:
+                continue
+            lack = bgi_inject.missing(e.target, enc, charmap)
+            if lack:
+                missing[e.id] = lack  # 保留原文，verify 會列出
+            else:
+                tr.setdefault(e.scene, {})[e.meta["offset"]] = e.target
+        scripts = self._scripts(work_dir)
+        for n, f in enumerate(scripts):
+            self.report(f"回寫 {f.name}", n / len(scripts))
+            new = bgi_inject.inject(f.read_bytes(), tr.get(f.name, {}), enc, charmap)
             (work_dir / "scripts" / f.name).write_bytes(new)
+        (work_dir / "missing.json").write_text(json.dumps(missing, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.report("回寫完成", 1.0)
 
     def repack(self, work_dir, out_dir):
         work_dir, out_dir = Path(work_dir), Path(out_dir)
+        self.report("比對改動", None)
         changed = {f.name: f.read_bytes() for f in (work_dir / "scripts").iterdir()
                    if f.read_bytes() != (work_dir / "orig" / f.name).read_bytes()}
         if self.options.get("repack", "loose") == "loose":
             for name, body in changed.items():
                 (out_dir / name).write_bytes(body)
+            self.report("封包完成", 1.0)
             return
-        info = json.loads((work_dir / "bgi.json").read_text(encoding="utf-8"))
+        info = self._info(work_dir)
         game_dir = Path(info["game_dir"])
-        for arc in sorted({info["source"][n] for n in changed if info["source"].get(n)}):
+        arcs = sorted({info["source"][n] for n in changed if info["source"].get(n)})
+        for n, arc in enumerate(arcs):
+            self.report(f"重建 {arc}", n / len(arcs))
             data = (game_dir / arc).read_bytes()
             entries = [(n, changed.get(n, b)) for n, b in bgi_arc.read(data)]
             (out_dir / arc).write_bytes(bgi_arc.write(entries, v1=data.startswith(bgi_arc.V1[0])))
         for n in changed:  # 本來就是散檔的照舊輸出散檔
             if not info["source"].get(n):
                 (out_dir / n).write_bytes(changed[n])
+        self.report("封包完成", 1.0)
 
     def verify(self, work_dir):
         problems = []
@@ -140,8 +211,42 @@ class BgiEngine(Engine):
                 new = Path(work_dir) / "scripts" / f.name
                 if new.exists():
                     a, b = bgi_bcs.parse(data), bgi_bcs.parse(new.read_bytes())
-                    if [r[0] for r in a["refs"]] != [r[0] for r in b["refs"]] or a["strtab"] != b["strtab"]:
+                    if ([r[0] for r in a["refs"] + a["erefs"]] != [r[0] for r in b["refs"] + b["erefs"]]
+                            or a["strtab"] != b["strtab"]):
                         problems.append(f"{f.name}: 回寫後代碼區或字串引用位置改變")
             except bgi_bcs.BcsError as e:
                 problems.append(f"{f.name}: {e}")
+        miss = Path(work_dir) / "missing.json"
+        if miss.exists():
+            for eid, chars in json.loads(miss.read_text(encoding="utf-8")).items():
+                problems.append(f"{eid}: 無法編碼的字 {chars}（已保留原文，請加入借字表）")
         return problems
+
+    def resource(self, work_dir, name):
+        work_dir = Path(work_dir)
+        base = Path(name).name
+        cache = work_dir / "res"
+        hit = next(cache.glob(f"{base}.*"), None) if cache.exists() else None
+        if hit:
+            return hit
+        info = self._info(work_dir)
+        loose = Path(info["game_dir"]) / base
+        if loose.is_file():
+            body = loose.read_bytes()
+        elif base.lower() in info.get("index", {}):
+            arc, off, size = info["index"][base.lower()]
+            with open(Path(info["game_dir"]) / arc, "rb") as fh:
+                fh.seek(off)
+                body = fh.read(size)
+        else:
+            return None
+        try:
+            conv = bgi_res.convert(body)
+        except (bgi_res.ResError, IndexError, KeyError):
+            return None
+        if not conv:
+            return None
+        cache.mkdir(exist_ok=True)
+        path = cache / (base + conv[0])
+        path.write_bytes(conv[1])
+        return path

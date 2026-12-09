@@ -1,16 +1,37 @@
 {
-  "games": ["放課後催眠倶樂部", "放課後催眠倶樂部2"],
+  "games": [
+    "放課後催眠倶樂部",
+    "放課後催眠倶樂部2"
+  ],
   "engine": "BGI / Ethornell BurikoCompiledScriptVer1.00",
   "note": "Houkago 1/2 共用。场景名形如 s0_010 / s1_120a；flow_s* 是流程表。",
   "entry_name": "main",
   "flow_prefix": "flow_",
   "scene_pattern": "^(s)(\\d)([a-z]*)_(\\d+)([a-z]*)$",
-  "extra_targets": ["end", "badend"],
+  "extra_targets": [
+    "end",
+    "badend"
+  ],
   "notes": {
     "main": "章节总入口，按顺序调用各章 flow 脚本",
     "avgsystem": "引擎系统脚本（菜单、文字速度、立绘位置等）",
     "makerlogo": "厂商 LOGO 演出，无剧情文本",
     "setupforgallery": "回想（Gallery）模式标题表，非剧情正文",
     "ed": "结局演出"
-  }
+  },
+  "preview": {
+    "voice": [
+      [
+        "message",
+        3
+      ]
+    ],
+    "bg": [
+      [
+        "bg",
+        2
+      ]
+    ]
+  },
+  "preview_note": "preview 只在放課後催眠倶樂部（1）實測：message(语音, 名字, 正文) 的语音在指令前第 3 个字串，394/394 个 bg(图名, 转场) 的图名在第 2 个字串且都能在 .arc 找到。立绘 stand 的参数多为数字，无法可靠对应 ke0_000_0_0 类档名，暂不填 sprites。"
 }
