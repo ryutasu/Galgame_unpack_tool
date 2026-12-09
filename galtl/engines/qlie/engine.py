@@ -212,23 +212,27 @@ class QlieEngine(Engine):
         self.__dict__.pop("_keys", None)
         packs, scripts, index = [], {}, {}
         files = sorted(game_dir.glob("GameData/*.pack"))
-        for n, f in enumerate(files):
-            self.report(f"解包 {f.name}", n / len(files))
-            p = self._open(game_dir, f.name)
-            if p.patched and not self.options.get("allow_patched"):
-                raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包"
-                                 "（套用過成品的話先「還原遊戲原檔」）")
-            packs.append({"name": f.name, "sha1": _sha1(f)})
-            for i, e in enumerate(p.entries):
-                low = e.name.lower()
-                index[low] = [f.name, i]  # 後面的封包覆蓋前面的
-                if low.endswith(".s") and low.startswith(prefixes):
-                    if ".." in low.split("\\") or ":" in low:
-                        raise ValueError(f"GameData/{f.name}：封包內檔名不合法（{e.name}），疑似損壞")
-                    dst = orig / e.name.replace("\\", "/")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(p.read(e))
-                    scripts[e.name] = f.name
+        try:
+            for n, f in enumerate(files):
+                self.report(f"解包 {f.name}", n / len(files))
+                p = self._open(game_dir, f.name)
+                if p.patched and not self.options.get("allow_patched"):
+                    raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包"
+                                     "（套用過成品的話先「還原遊戲原檔」）")
+                packs.append({"name": f.name, "sha1": _sha1(f)})
+                for i, e in enumerate(p.entries):
+                    low = e.name.lower()
+                    index[low] = [f.name, i]  # 後面的封包覆蓋前面的
+                    if low.endswith(".s") and low.startswith(prefixes):
+                        if ".." in low.split("\\") or ":" in low:
+                            raise ValueError(f"GameData/{f.name}：封包內檔名不合法（{e.name}），疑似損壞")
+                        dst = orig / e.name.replace("\\", "/")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes(p.read(e))
+                        scripts[e.name] = f.name
+        finally:  # 不留著遊戲封包的 mmap（Windows 上會鎖住檔案，套用成品時覆蓋不了）
+            for p in self.__dict__.pop("_packs", {}).values():
+                p.close()
         if not scripts:
             raise ValueError("找不到劇本腳本：請在 options.scripts 指定腳本目錄（例如 senario\\）")
         state = {"game_dir": str(game_dir), "packs": packs, "scripts": scripts, "index": index}

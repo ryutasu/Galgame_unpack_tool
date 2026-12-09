@@ -315,7 +315,8 @@ def test_newlines_font_skip_and_scene_names(game, tmp_path):
     (tmp_path / "res").mkdir()
     voice = next(e.meta["voice"] for e in entries if e.meta.get("voice"))
     (tmp_path / "res" / "ボイス_aaa_0001.ogg.tmp").write_bytes(b"half")  # 上次沒寫完的殘檔
-    assert eng.resource(tmp_path, voice).read_bytes() == b"OggS fake"
+    # 用臨時實例：resource 會快取封包的 mmap，Windows 上之後就改寫不了遊戲檔
+    assert engine.get("qlie")().resource(tmp_path, voice).read_bytes() == b"OggS fake"
 
     # 這個假遊戲有 ConfigDefault.txt；拿掉後 font_name 只警告、照樣打包
     build_pack(g / "GameData" / "data1.pack", {"ボイス\\aaa_0001.ogg": b"OggS fake"})
