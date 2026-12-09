@@ -56,7 +56,10 @@ import re
 import struct
 import sys
 
-import bgi_vm
+try:
+    from . import bgi_vm          # 作为 galtl.engines.bgi 套件导入
+except ImportError:
+    import bgi_vm                 # 直接 python bgi_bcs.py 运行
 
 MAGIC = b"BurikoCompiledScriptVer1.00\x00"
 OP_LINE = 0x7F
@@ -86,7 +89,8 @@ def find_strtab(data, base):
 
 
 def parse(path):
-    data = open(path, "rb").read()
+    """path 可以是文件路径，也可以直接给 bytes（回写时用）。"""
+    data = path if isinstance(path, bytes) else open(path, "rb").read()
     if not data.startswith(MAGIC):
         raise BcsError("不是 BurikoCompiledScriptVer1.00")
     hdr = struct.unpack_from("<I", data, 0x1C)[0]
