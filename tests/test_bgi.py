@@ -635,7 +635,7 @@ def _overlay(game, out, dst):
     """模擬 GUI「輸出完整遊戲資料夾」：複製原遊戲，再用 out_dir 的成品覆蓋。"""
     import shutil
     shutil.copytree(game, dst)
-    shutil.copytree(out, dst, dirs_exist_ok=True)
+    shutil.copytree(out, dst, dirs_exist_ok=True, ignore=lambda d, names: BgiEngine.out_extras)
     return dst
 
 
@@ -660,11 +660,13 @@ def test_reextract_translated_game(tmp_path):
     cmap = str.maketrans(json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
     assert [e.source for e in again] == [e.target.translate(cmap) for e in entries]
 
-    # 組長從漢化版資料夾收回譯文：借字依資料夾裡的 galtl_charmap.json 還原
+    # 組長從漢化版資料夾收回譯文：借字表不隨遊戲交付（out_extras），由組員另外提供
     from galtl.collab import from_game
     from galtl.project import Project
+    assert not (tmp_path / "game2" / "galtl_charmap.json").exists()
     main = Project(tmp_path / "proj", "bgi", entries=eng.extract(work))
-    src = from_game(main, tmp_path / "game2", "組員")
+    src = from_game(main, tmp_path / "game2", "組員",
+                    charmap=json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")))
     assert src.unaligned == [] and {r.target for r in src.records.values()} == {"这是译文", "名"}
 
 

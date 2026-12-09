@@ -248,7 +248,8 @@ _unpacked/
   核对改过的脚本等于回写结果、其余条目与原封包逐字节相同。
   `options.repack = "loose"` 只输出无扩展名散档；**放課後催眠倶樂部实测引擎不读根目录散档，该作无效**。
 - 译文有 CP932 写不出的字时，`inject` 默认自动产生借字表并套用（`options.charmap` 默认 `"auto"`；给 dict 为手动表，
-  `"off"` 关闭），表存 `work_dir/charmap.json`，`repack` 时把字型重制表 `charmap.tsv` 放进 `out_dir`。
+  `"off"` 关闭），表存 `work_dir/charmap.json`，`repack` 时把字型重制表 `charmap.tsv` 与实际套用的 `galtl_charmap.json`
+  放进 `out_dir`；两者列在 `out_extras`，GUI 输出／套用到游戏时不会放进游戏资料夹，汇入汉化版时由使用者另外提供。
 - `bgi_res.py`：`DSC FORMAT 1.00` 解压（`.arc` 里压缩的脚本 `unpack` 会自动解开）、
   `CompressedBG___` v1 与无标头 BGI 位图转 PNG、`bw  ` 语音剥头成 OGG。CompressedBG v2（DCT）未支持。
   纯 Python，800×600×32 的 CBG 约 0.5 秒，`resource()` 转好会缓存在 `work_dir/res/`。
