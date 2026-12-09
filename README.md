@@ -38,9 +38,12 @@
      原遊戲資料夾完全不動；有進度條、可取消；輸出位置不是空的會先問，且不會刪除那裡的任何檔案。
      存檔等不想複製的資料夾，可在「專案設定」加 `export_exclude`，例如 `["savedata", "*.sav"]`。
    - **只要補丁檔**：成品留在專案資料夾的 `out`，自行處理。
-   - 若這次用了借字表（遊戲無法直接顯示中文時），會多一個 **產生借字字型…**：選一個中文字型檔並取名，
-     字型會存到專案資料夾的 `font/`（不放進遊戲封包），並列出字型缺的字。玩家要先安裝這個字型；
-     之後「輸出完整遊戲」會把 `font/` 整個複製到輸出資料夾的 `漢化字型/`，跟著遊戲交付。
+   - 若這次用了借字表（遊戲無法直接顯示中文時），會多一個 **產生借字字型…**：預設用 Windows 版內建的
+     思源黑體（Noto Sans CJK，SIL OFL 開放授權，可交付），依譯文語言自動用繁體或簡體字形，不必自己找字型檔；
+     也可以「自行選擇字型檔」，但微軟正黑體、雅黑等 Windows 系統字型的授權不允許修改後散佈，只能自己測試。
+     字型存到專案資料夾的 `font/`，旁邊附 `OFL.txt`（授權全文）與 `安裝說明.txt`，並列出字型缺的字。
+     「輸出完整遊戲」會把 `font/` 整個複製到輸出資料夾的 `漢化字型/`，跟著遊戲交付：遊戲只認已安裝的字型，
+     玩家要先照安裝說明安裝（右鍵 →「安裝」，不需系統管理員權限）才會正確顯示中文。
      名稱會自動填入「專案設定 → 遊戲用字型名稱」，支援的引擎（QLIE、KiriKiri）再打包一次就會把遊戲字型換成它。
 2. 開遊戲確認。
 
@@ -72,7 +75,7 @@ Windows 免安裝版由 `.github/workflows/windows-release.yml` 用 PyInstaller 
 | `galtl/gui/` | PySide6 視窗（`python -m galtl.gui`）：深色主題、開遊戲資料夾自動辨識引擎、場景清單（含進度）、原文/譯文對照表、遊戲畫面預覽（依 `Entry.meta` 的 bg/sprites/textbox 經 `Engine.resource()` 疊圖，避頭尾折行、超框標紅，可手動指定對話框底圖）、語音播放、專案設定（目標語言 `options.target_lang` = `zh-Hant`/`zh-Hans` 與引擎選項）、CSV 匯出匯入、另存備份、打包；解包/打包在背景執行緒跑。GUI 在專案資料夾另用 `work/`（引擎 work_dir）、`out/`（打包成品，每次打包會清空重建）、`preview.json`（預覽設定），三者不屬於 `galtl.project` 格式 |
 | `galtl/collab.py` | 多份譯文合併 `merge_many`：來源（專案資料夾／譯文包／漢化版遊戲）、衝突決議、存檔續作 |
 | `galtl/settings.py` | 使用者本機設定（目前使用者名稱），不進專案檔 |
-| `galtl/tools/` | 通用小工具；`fontgen.py` 借字字型產生器（`python -m galtl.tools.fontgen 字型 galtl_charmap.json -o out.ttf --family 名稱`，需 `pip install "galtl[font]"`，步驟見 [`galtl/engines/qlie/README.md`](galtl/engines/qlie/README.md)） |
+| `galtl/tools/` | 通用小工具；`fontgen.py` 借字字型產生器（`python -m galtl.tools.fontgen 字型 galtl_charmap.json -o out.ttf --family 名稱`，需 `pip install "galtl[font]"`；內建底字型從原始碼執行時要先跑 `python packaging/fetch_font.py` 下載，約 19 MB，不進倉庫；步驟見 [`galtl/engines/qlie/README.md`](galtl/engines/qlie/README.md)） |
 | `tests/` | pytest；`tests/test_engine.py` 裡的玩具引擎就是新引擎的寫法範例 |
 
 ## 寫一個引擎

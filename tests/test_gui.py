@@ -16,7 +16,7 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
 
 from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
@@ -464,6 +464,38 @@ def test_make_font_after_pack(win, qtbot, tmp_path, monkeypatch):
     assert dlg.font_name.text() == "測試字型" and dlg.options()["font_name"] == "測試字型"
     dlg.font_name.clear()
     assert "font_name" not in dlg.options()
+
+
+def test_make_font_uses_bundled_base_font(win, qtbot, tmp_path, monkeypatch):
+    """預設不用找檔案：選「用內建思源黑體」就產生，並附上 OFL 授權與安裝說明。"""
+    pytest.importorskip("fontTools")
+    import json as _json
+
+    from fontTools.ttLib import TTFont
+
+    from galtl.tools import fontgen
+    base = tmp_path / "fonts"
+    base.mkdir()
+    fontgen.tiny_font({"這": 500, "A": 300}, base / fontgen.BASE_FONT)  # 假的內建字型（不放真實字型檔）
+    (base / fontgen.BASE_LICENSE).write_text("SIL Open Font License", encoding="utf-8")
+    monkeypatch.setattr(fontgen, "BASE_DIR", base)
+    out = win.project.root / "out"
+    out.mkdir(exist_ok=True)
+    (out / "galtl_charmap.json").write_text(_json.dumps({"這": "A"}, ensure_ascii=False), encoding="utf-8")
+    shown = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: shown.append(box.text()))
+    monkeypatch.setattr(QMessageBox, "clickedButton",
+                        lambda box: next((b for b in box.buttons() if b.text().startswith("用內建")), None))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: pytest.fail("不該要使用者找字型檔"))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("測試字型", True))
+    task = win.make_font()
+    qtbot.waitUntil(lambda: len(shown) == 2, timeout=10000)
+    task.wait()
+    folder = win.project.root / "font"
+    cmap = TTFont(str(folder / "測試字型.ttf")).getBestCmap()
+    assert cmap[ord("A")] == cmap[ord("這")]
+    assert (folder / "OFL.txt").exists() and "測試字型" in (folder / "安裝說明.txt").read_text(encoding="utf-8-sig")
+    assert "思源黑體" in shown[0] and "font 資料夾" in shown[1]
 
 
 def test_preset_guess_from_game_folder(tmp_path):

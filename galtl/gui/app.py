@@ -1387,18 +1387,52 @@ class MainWindow(QMainWindow):
         elif box.clickedButton() is export_btn:
             self.export_game()
 
-    def make_font(self, src=None, family=None):
-        """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。"""
+    FONT_INSTALL = "\n".join([  # 隨借字字型附給玩家的安裝說明
+        "漢化字型安裝說明", "",
+        "這個漢化版要用專用字型「{family}」才能正確顯示中文，請在第一次開遊戲前安裝：", "",
+        "1. 對「{file}」按右鍵選「安裝」（或雙擊開啟後按「安裝」），不需要系統管理員權限。",
+        "   想讓這台電腦所有帳號都能用，選「為所有使用者安裝」。",
+        "2. 安裝後再開遊戲；遊戲已開著的話請關掉重開。", "",
+        "不想用時，到「設定 → 個人化 → 字型」找到「{family}」解除安裝即可。",
+        "字型授權見同資料夾的 OFL.txt（若有附）。", ""])
+
+    def make_font(self, src=None, family=None, index=0):
+        """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。
+
+        底字型預設用內建的 Noto Sans CJK（思源黑體，SIL OFL，可交付），依譯文語言選繁 / 簡；
+        也可以自己選字型檔，不是開放授權的會提醒不能交付。
+        """
+        from galtl.tools import fontgen
         p = self.project
         cmap_path = p.root / "out" / CHARMAP_FILE
         if not cmap_path.exists():
             QMessageBox.information(self, "產生借字字型", "這次打包沒有用到借字表，不需要借字字型。")
             return None
+        base = fontgen.bundled_font(p.options.get(LANG_KEY, "zh-Hant"))
         if src is None:
-            src, _ = QFileDialog.getOpenFileName(self, "選擇中文字型檔（要有譯文用到的字）", "",
-                                                 "字型 (*.ttf *.otf *.ttc);;所有檔案 (*)")
-            if not src:
-                return None
+            pick = None
+            if base:
+                box = QMessageBox(QMessageBox.Question, "產生借字字型",
+                                  "用哪個字型當底？\n\n建議用內建的思源黑體（Noto Sans CJK，SIL OFL 開放授權），"
+                                  "可以放進交付的成品；會依專案的譯文語言用繁體或簡體字形。", parent=self)
+                builtin = box.addButton("用內建思源黑體（建議）", QMessageBox.AcceptRole)
+                pick = box.addButton("自行選擇字型檔…", QMessageBox.ActionRole)
+                box.addButton("取消", QMessageBox.RejectRole)
+                box.setDefaultButton(builtin)
+                box.exec()
+                if box.clickedButton() is builtin:
+                    src, index = base
+                elif box.clickedButton() is not pick:
+                    return None
+            if src is None:
+                src, _ = QFileDialog.getOpenFileName(
+                    self, "選擇中文字型檔（要有譯文用到的字）" + ("" if base else "：這個版本沒有內附底字型"), "",
+                    "字型 (*.ttf *.otf *.ttc);;所有檔案 (*)")
+                if not src:
+                    return None
+                warn = fontgen.license_warning(src)
+                if warn and QMessageBox.question(self, "字型授權", warn + "\n\n仍要用這個字型嗎？") != QMessageBox.Yes:
+                    return None
         if family is None:
             family, ok = QInputDialog.getText(
                 self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名）：",
@@ -1408,21 +1442,30 @@ class MainWindow(QMainWindow):
         family = family.strip()
         charmap = json.loads(cmap_path.read_text(encoding="utf-8"))
         safe = "".join(c for c in family if c not in '\\/:*?"<>|') or "font"
-        dest = p.root / "font" / (safe + (".otf" if Path(src).suffix.lower() == ".otf" else ".ttf"))
+        bundled = base is not None and Path(src) == base[0]
 
         def run(step):
-            from galtl.tools.fontgen import build_font
+            from fontTools.ttLib import TTFont
             step("產生借字字型中…", None)
+            cff = "CFF " in TTFont(str(src), fontNumber=index, lazy=True)  # CFF 外框存成 .otf，TrueType 存 .ttf
+            dest = p.root / "font" / (safe + (".otf" if cff else ".ttf"))
             dest.parent.mkdir(exist_ok=True)
-            return build_font(src, charmap, dest, family)
+            missing = fontgen.build_font(src, charmap, dest, family, index)
+            if bundled:  # OFL：再散佈時要附授權全文
+                shutil.copyfile(fontgen.BASE_DIR / fontgen.BASE_LICENSE, dest.parent / "OFL.txt")
+            (dest.parent / "安裝說明.txt").write_text(self.FONT_INSTALL.format(file=dest.name, family=family),
+                                                   encoding="utf-8-sig")
+            return dest, missing
 
-        def done(missing):
+        def done(result):
+            dest, missing = result
             renamed = p.options.get(FONT_KEY) != family
             p.options[FONT_KEY] = family  # 專案設定的「遊戲用字型名稱」，打包時交給引擎
             self.engine = engine.get(p.engine)(p.options)
             self.mark_dirty()
             self.save()
             msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」）才會正確顯示中文。"
+                   "交付時請把這個 font 資料夾（字型、OFL.txt、安裝說明.txt）一起附上。"
                    f"\n已把專案設定的「遊戲用字型名稱」設為「{family}」：支援的引擎打包時會把遊戲字型換成它"
                    + ("，請再按一次「打包輸出」。" if renamed else "。"))
             if missing:

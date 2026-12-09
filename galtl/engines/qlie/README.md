@@ -102,18 +102,23 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
    out/GameData/data7.pack         預設設定（字型名）
    out/galtl_charmap.json          借字表
    ```
-4. 產生借字字型（選一套有授權可再發佈的中文字型當底，繁中用繁體字型、簡中用簡體字型）：
+4. 產生借字字型。視窗版按「產生借字字型…」預設用內建的 Noto Sans CJK（思源黑體，SIL OFL；
+   繁中用 TC、簡中用 SC 字形，完整 CJK 版所以沒翻的日文也不缺字），產生的字型改了名字，符合 OFL 對修改版的規定，
+   旁邊附 `OFL.txt` 與 `安裝說明.txt`。命令列：
    ```
    pip install "galtl[font]"
-   python -m galtl.tools.fontgen 中文字型.ttf out/galtl_charmap.json -o GalTLGothic.ttf --family "GalTL Gothic"
+   python packaging/fetch_font.py   # 下載內建底字型（固定版本與雜湊）到 galtl/tools/fonts/
+   python -m galtl.tools.fontgen galtl/tools/fonts/NotoSansCJK-Regular.ttc out/galtl_charmap.json --index 3 -o GalTLGothic.otf --family "GalTL Gothic"
    ```
+   `--index 3` 是繁體（TC），簡體用 `--index 2`。自己選的字型若是微軟正黑體等 Windows 系統字型，授權不允許修改後散佈，不能交付。
    `--family` 必須和 `font_name` 一字不差。TTC 用 `--index` 選字型；OTF（CFF 外框）輸出請用 `.otf`。
    工具只改 cmap（借用字碼位指向原字的字形）、改家族名，並宣告支援日文字碼頁，避免遊戲以
    SHIFTJIS_CHARSET 建字型時被 Windows 換掉。底字型沒有的原字會列出來，遊戲裡會顯示成借用字。
 5. 玩家端：
    - 把 `out/` 內容覆蓋到遊戲根目錄。
-   - 安裝字型：對 `GalTLGothic.ttf` 按右鍵 →「安裝」（或「為所有使用者安裝」）。
-     這版 exe 沒有載入私有字型的 API（未匯入 `AddFontResourceEx`），所以必須安裝。
+   - 安裝字型：對 `GalTLGothic.otf` 按右鍵 →「安裝」（或「為所有使用者安裝」），不需系統管理員權限。
+     這版 exe 沒有載入私有字型的 API（未匯入 `AddFontResourceEx`），所以**必須安裝**，放在遊戲資料夾裡不會自動生效。
+     交付時把專案的 `font/`（字型、`OFL.txt`、`安裝說明.txt`）放進遊戲資料夾的 `漢化字型/` 一起給。
    - 遊戲只在重設設定時讀 `ConfigDefault.txt`。**已經玩過、存過設定的**玩家，要在遊戲設定畫面
      把字型改成「GalTL Gothic」，或回復預設設定（待實機確認選單位置）。
 

@@ -42,3 +42,22 @@ def test_rejects_bad_charmap(tmp_path):
     fontgen.tiny_font({"这": 900}, src)
     with pytest.raises(ValueError):
         fontgen.build_font(src, {"这们": "纊"}, tmp_path / "o.ttf")
+
+
+def test_bundled_font_and_license_warning(tmp_path, monkeypatch):
+    monkeypatch.setattr(fontgen, "BASE_DIR", tmp_path)
+    assert fontgen.bundled_font("zh-Hant") is None  # 沒內附（從原始碼執行）
+    fontgen.tiny_font({"这": 900}, tmp_path / fontgen.BASE_FONT)
+    assert fontgen.bundled_font("zh-Hant") == (tmp_path / fontgen.BASE_FONT, 3)
+    assert fontgen.bundled_font("zh-Hans")[1] == 2
+
+    src = tmp_path / "a.ttf"
+    fontgen.tiny_font({"这": 900}, src)
+    assert "沒有標示開放授權" in fontgen.license_warning(src)
+    f = TTFont(str(src))
+    f["name"].setName("Microsoft Corporation", 8, 3, 1, 0x409)
+    f.save(str(src))
+    assert "Windows 系統字型" in fontgen.license_warning(src)
+    f["name"].setName("This Font Software is licensed under the SIL Open Font License, Version 1.1.", 13, 3, 1, 0x409)
+    f.save(str(src))
+    assert fontgen.license_warning(src) is None
