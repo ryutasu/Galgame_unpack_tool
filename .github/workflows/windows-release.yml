@@ -16,13 +16,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install ".[gui]" pyinstaller
+      - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
+        run: python packaging/fetch_font.py
       - name: PyInstaller 打包
         run: >
           pyinstaller --noconfirm --windowed --name GalgameTL
           --collect-submodules galtl --collect-data galtl
           --collect-submodules fontTools
+          --add-data "galtl/tools/fonts;galtl/tools/fonts"
           packaging/galtl_gui.py
-      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型）
+      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型、內建底字型）
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
