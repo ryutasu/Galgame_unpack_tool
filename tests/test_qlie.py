@@ -178,6 +178,7 @@ def test_engine_roundtrip(game, tmp_path):
     assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.pack")) == ["GameData/data0.pack"]
     q = qp.Pack(out / "GameData" / "data0.pack", KEY_FILE, GAME_KEY)
     text = q.read(q.entries[0]).decode("cp932").split("\r\n")
+    q.close()  # Windows：mmap 沒關，下一次 repack 就覆寫不了
     assert "AAA_0001,小愛,「早安，好」" in text
     assert "none,小愛,「声なし」" in text
     assert text[8:11] == ["旁白一", "旁白二[n]接續", "　^多一行"]
