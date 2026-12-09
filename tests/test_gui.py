@@ -14,7 +14,7 @@ os.environ["GALTL_CONFIG_DIR"] = tempfile.mkdtemp()  # 譯者名稱也一樣
 pytest.importorskip("PySide6")
 pytest.importorskip("pytestqt")
 
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox  # noqa: E402
 
@@ -84,6 +84,7 @@ def no_modal(monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.Ok)
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("", False))
     monkeypatch.setattr(QMessageBox, "critical", lambda *a, **k: pytest.fail(f"錯誤對話框：{a[2]}"))
+    QSettings("galtl", "gui").clear()  # 版面、字級不跨測試殘留
 
 
 @pytest.fixture
@@ -548,3 +549,34 @@ def test_merge_mismatch_not_duplicated(win, qtbot, tmp_path):
         s = dlg.run_merge()
         dlg.reject()
     assert len(s.mismatched) == 1
+
+
+def test_layout_presets_by_screen():
+    from galtl.gui.app import LAYOUTS, pick_layout
+    # 邏輯寬度（已扣系統縮放）→ 第幾組預設
+    for width, want in ((1280, 0), (1366, 0), (1536, 1), (1600, 1), (1920, 2), (2048, 2),
+                        (2560, 3), (3072, 3), (3840, 4)):
+        assert pick_layout(width) is LAYOUTS[want], width
+
+
+def test_user_layout_wins_and_reset(win, qtbot):
+    from galtl.gui.app import COL_SOURCE, COL_SPEAKER, LAYOUTS
+    win.show()
+    win.resize(1600, 900)
+    f = QFont(win.table.font())
+    f.setPointSize(win.text_pt)
+    for box in (win.editor.source, win.editor.target):  # 原文、譯文框至少兩行
+        assert box.minimumHeight() >= 2 * QFontMetrics(f).lineSpacing() and box.height() >= box.minimumHeight()
+    hh = win.table.horizontalHeader()
+    qtbot.waitUntil(lambda: hh.sectionSize(COL_SPEAKER) < hh.sectionSize(COL_SOURCE))  # 說話人取窄
+    hh.resizeSection(COL_SPEAKER, 77)  # 使用者拖欄寬
+    win.zoom_text(3)
+    win.close()
+    w2 = MainWindow()
+    qtbot.addWidget(w2)
+    assert w2.table.horizontalHeader().sectionSize(COL_SPEAKER) == 77 and w2.text_pt == win.text_pt
+    w2.reset_layout()
+    assert w2.text_pt == w2.layout[6] and not QSettings("galtl", "gui").contains("layout/header")
+    w2.choose_layout(LAYOUTS[4])  # 4K 100%：介面縮放 150% 下次生效，這次先放大字級頂著
+    assert float(QSettings("galtl", "gui").value("ui_scale")) == 1.5 and w2.text_pt == 21
+    assert QSettings("galtl", "gui").value("layout/preset") == LAYOUTS[4][0]

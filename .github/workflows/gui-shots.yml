@@ -1,0 +1,38 @@
+name: 介面截圖
+# 在 Windows 上用假資料截主視窗，比對 main 與這個 PR（小字清晰度、版面）。從這次執行的 Artifacts 下載。
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [galtl/gui/**, tests/gui_shots.py, .github/workflows/gui-shots.yml]
+
+jobs:
+  shots:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: base
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[gui]"
+      - name: 下載 Noto Sans TC（使用者電腦上有裝，重現改前的字型選擇）
+        shell: pwsh
+        run: Invoke-WebRequest "https://github.com/google/fonts/raw/main/ofl/notosanstc/NotoSansTC%5Bwght%5D.ttf" -OutFile NotoSansTC.ttf
+      - name: 截圖
+        shell: pwsh
+        env:
+          SHOT_FONT: ${{ github.workspace }}\NotoSansTC.ttf
+          SHOT_SIZE: 1860x1000
+        run: |
+          mkdir shots
+          $env:PYTHONPATH = "base"; python tests/gui_shots.py shots/before_100.png
+          $env:PYTHONPATH = ""; python tests/gui_shots.py shots/after_100.png
+          $env:SHOT_SIZE = ""; python tests/gui_shots.py shots/after_auto_screen.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gui-shots
+          path: shots/
+          retention-days: 14
