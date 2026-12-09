@@ -103,9 +103,12 @@ def parse(path):
     # --- 字符串池 ---
     pool = []          # [(rel_offset, raw_bytes)]
     starts = {}
+    empties = set()    # 空字串的起點（连续 \0），也会被 0x03 引用
     i = strtab
     while i < len(data):
         if data[i] == 0:
+            if i == strtab or data[i - 1] == 0:
+                empties.add(i - base)
             i += 1
             continue
         j = data.find(b"\x00", i)
@@ -117,6 +120,7 @@ def parse(path):
 
     # --- 指令流 ---
     refs = []          # [(code_offset, str_offset, line)]
+    erefs = []         # 指向空字串的引用，格式同 refs（回写时也要改偏移）
     line = 0
     off = base
     end = strtab - 4
@@ -134,11 +138,15 @@ def parse(path):
                 refs.append((off - base, b, line))
                 off += 8
                 continue
+            if b in empties:
+                erefs.append((off - base, b, line))
+                off += 8
+                continue
         off += 4
 
     return {
         "data": data, "hdr": hdr, "base": base, "strtab": strtab,
-        "st": st, "pool": pool, "refs": refs,
+        "st": st, "pool": pool, "refs": refs, "erefs": erefs,
     }
 
 

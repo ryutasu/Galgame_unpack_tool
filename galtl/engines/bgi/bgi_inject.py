@@ -32,11 +32,12 @@ def inject(data, translations, encoding="cp932", charmap=None):
     if unknown:
         raise bgi_bcs.BcsError(f"不存在的字符串偏移: {sorted(hex(o) for o in unknown)}")
 
-    # 池开头到第一个串之间的字节（通常为空）原样保留，第一个串的偏移因此不变
-    first = pool[0][0] if pool else strtab - base
-    new_pool = bytearray(data[strtab:base + first])
-    new_off = {}
-    for o, raw in pool:
+    # 按 \0 切出池里的每一段（含空字串），逐段重写；空字串和非文本串原样保留
+    segs = data[strtab:].split(b"\x00")
+    new_pool, new_off, pos = bytearray(), {}, strtab - base
+    for k, raw in enumerate(segs):
+        o = pos
+        pos += len(raw) + 1
         if o in translations:
             text = translations[o]
             if charmap:
@@ -49,10 +50,10 @@ def inject(data, translations, encoding="cp932", charmap=None):
             if b"\x00" in raw:
                 raise bgi_bcs.BcsError(f"0x{o:X} 译文不能含 \\0")
         new_off[o] = (strtab - base) + len(new_pool)
-        new_pool += raw + b"\x00"
+        new_pool += raw if k == len(segs) - 1 else raw + b"\x00"
 
     out = bytearray(data[:strtab])
-    for coff, soff, _ in info["refs"]:
+    for coff, soff, _ in info["refs"] + info["erefs"]:
         struct.pack_into("<I", out, base + coff + 4, new_off[soff])
     return bytes(out + new_pool)
 

@@ -12,8 +12,9 @@ options：
     charmap   {"简": "褜", ...} 借字表，編碼前替換；可用 make_charmap() 依譯文產生
     repack    "loose"（預設，輸出散檔，放進遊戲根目錄即生效）或 "arc"（重建 .arc）
     preview   預覽指令對應表，各作不同，沒設就不填 meta 的 voice / bg / sprites：
-              {"voice": ["指令名", ...], "bg": [...], "sprite": [...], "sprite_clear": [...]}
-              指令名是腳本裡被引用的函式名字串；參數取它前一個字串引用。
+              {"voice": [["message", 3]], "bg": ["bg"], "sprite": [...], "sprite_clear": ["AllClear"]}
+              指令名是腳本裡被引用的函式名字串；["指令", n] 表示參數取指令前第 n 個字串引用
+              （含空字串），只寫指令名等於 n=1。台詞的快照在 "message" 指令處取。
 """
 from __future__ import annotations
 
@@ -99,7 +100,11 @@ class BgiEngine(Engine):
     def extract(self, work_dir):
         out = []
         scripts = self._scripts(work_dir)
-        cmd_role = {c: r for r, cs in self.options.get("preview", {}).items() for c in cs}
+        cmd_role: dict[str, list] = {}  # 指令名 -> [(角色, 參數位置)]
+        for r, cmds in self.options.get("preview", {}).items():
+            for c in cmds:
+                c, n = (c, 1) if isinstance(c, str) else c
+                cmd_role.setdefault(c, []).append((r, n))
         for n, f in enumerate(scripts):
             self.report(f"抽取 {f.name}", n / len(scripts))
             info = bgi_bcs.parse(f.read_bytes())
@@ -118,22 +123,23 @@ class BgiEngine(Engine):
                 elif cmd[:1] == ["message"]:
                     role[soff] = "dialogue"
 
-            # 依引用順序走一遍，記下每句台詞當下的語音 / 背景 / 立繪
-            scene, voice, bg, sprites = {}, None, None, []
-            for i, (_, soff, _) in enumerate(refs):
-                r = cmd_role.get(text[soff])
-                arg = text[refs[i - 1][1]] if i else None
-                if r == "voice":
-                    voice = arg
-                elif r == "bg":
-                    bg = arg
-                elif r == "sprite":
-                    sprites.append(arg)
-                elif r == "sprite_clear":
-                    sprites = []
-                elif role.get(soff) == "dialogue" and soff not in scene:
-                    scene[soff] = {k: v for k, v in (("voice", voice), ("bg", bg), ("sprites", list(sprites))) if v}
-                    voice = None
+            # 依引用順序（含空字串）走一遍，記下每句台詞當下的語音 / 背景 / 立繪
+            seq = sorted(refs + info["erefs"])
+            words = [text.get(soff, "") for _, soff, _ in seq]
+            scene, state = {}, {"voice": None, "bg": None, "sprites": []}
+            for i, w in enumerate(words):
+                for r, n in cmd_role.get(w, ()):
+                    arg = words[i - n] if i >= n else ""
+                    if r == "sprite_clear":
+                        state["sprites"] = []
+                    elif r == "sprite" and arg:
+                        state["sprites"].append(arg)
+                    elif r in ("voice", "bg"):
+                        state[r] = arg or (state[r] if r == "bg" else None)
+                if w == "message" and i and role.get(seq[i - 1][1]) == "dialogue" and seq[i - 1][1] not in scene:
+                    scene[seq[i - 1][1]] = {k: (list(v) if k == "sprites" else v) for k, v in state.items() if v}
+                if w == "message":
+                    state["voice"] = None
 
             seen = set()
             for _, soff, _ in refs:  # 依第一次被引用的順序 = 遊戲內順序
@@ -205,7 +211,8 @@ class BgiEngine(Engine):
                 new = Path(work_dir) / "scripts" / f.name
                 if new.exists():
                     a, b = bgi_bcs.parse(data), bgi_bcs.parse(new.read_bytes())
-                    if [r[0] for r in a["refs"]] != [r[0] for r in b["refs"]] or a["strtab"] != b["strtab"]:
+                    if ([r[0] for r in a["refs"] + a["erefs"]] != [r[0] for r in b["refs"] + b["erefs"]]
+                            or a["strtab"] != b["strtab"]):
                         problems.append(f"{f.name}: 回寫後代碼區或字串引用位置改變")
             except bgi_bcs.BcsError as e:
                 problems.append(f"{f.name}: {e}")
