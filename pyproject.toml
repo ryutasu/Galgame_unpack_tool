@@ -10,7 +10,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-gui = ["PySide6"]
+gui = ["PySide6", "fonttools"]
+font = ["fonttools"]  # galtl.tools.fontgen（借字字型）
 dev = ["pytest", "pytest-qt"]
 
 [tool.setuptools.packages.find]
