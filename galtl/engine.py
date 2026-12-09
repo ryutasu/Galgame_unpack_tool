@@ -14,6 +14,8 @@
 - game_dir 永遠只讀；所有中間產物放 work_dir，所有成品放 out_dir。
 - Entry.id 由引擎決定，同一份遊戲重複 extract 必須得到相同 id（例如「腳本名#偏移」），
   譯文合併（galtl.project.merge）靠它對齊。
+- 內建引擎放 galtl/engines/<名稱>/，在該子套件的 __init__.py 匯入並 @register；
+  engines() / get() / detect() 會自動匯入全部內建引擎，呼叫端不必手動 import。
 - 遊戲專屬資料（金鑰、章節表）不寫進引擎程式，走 options（對應原工具的 config_<slug>.json）。
 - verify 至少要做到：不改任何譯文時 extract → inject → repack 產物與原檔一致。
 """
@@ -66,15 +68,22 @@ def register(cls: type[Engine]) -> type[Engine]:
     return cls
 
 
+def _load_builtin() -> None:
+    from . import engines as builtin  # 延遲匯入：引擎模組本身會 import 這個檔案
+    builtin.load_all()
+
+
 def engines() -> dict[str, type[Engine]]:
+    _load_builtin()
     return dict(_REGISTRY)
 
 
 def get(name: str) -> type[Engine]:
+    _load_builtin()
     return _REGISTRY[name]
 
 
 def detect(game_dir: Path) -> list[tuple[float, type[Engine]]]:
     """回傳所有 score > 0 的引擎，分數高的在前；GUI 取第一個並讓使用者可改選。"""
-    hits = [(cls.detect(Path(game_dir)), cls) for cls in _REGISTRY.values()]
+    hits = [(cls.detect(Path(game_dir)), cls) for cls in engines().values()]
     return sorted((h for h in hits if h[0] > 0), key=lambda h: -h[0])
