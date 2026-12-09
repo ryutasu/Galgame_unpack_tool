@@ -39,6 +39,9 @@
 | `^select,選項1,選項2…` | 選項 | 每個選項一條 `choice` |
 | （全部說話人去重） | 名字欄 | `_names` 場景，每個名字一條，譯文套用到所有腳本 |
 
+場景名為腳本檔名（不含 `.s`）；不同目錄有同名腳本時改用完整路徑，免得併成一個場景。
+選項與名字的譯文會去掉換行（換行會把指令行拆成兩行）。
+
 Entry id 為 `<腳本路徑>#<單元序號>`（名字為 `_names#<序號>`）。回寫不改變單元數（譯文中的空行會被丟掉），
 所以對已漢化、已重建封包的遊戲資料夾重新抽取，條目數、順序與 id 都和原版一致（多人合併靠這個）。
 
@@ -58,7 +61,9 @@ Entry id 為 `<腳本路徑>#<單元序號>`（名字為 `_names#<序號>`）。
 out_dir/GameData/data5.pack      ← 覆蓋 <遊戲根目錄>/GameData/data5.pack
 ```
 
-有借字表（options `charmap`）時另寫 `out_dir/galtl_charmap.json`，供從成品還原譯文。
+有借字時另寫 `out_dir/galtl_charmap.json`（實際套用的借字表，做借字字型與從成品還原譯文用；`out_extras`，不放進遊戲）。
+
+重建的封包在資料區與索引之間多一段標記 `GALTL-PATCHED`（遊戲不讀）。`unpack` 遇到帶標記的封包會報錯「這是漢化後的檔案，請用原版遊戲」，免得把譯文當原文；`collab.from_game` 從漢化版抽譯文時用 options `allow_patched` 放行。
 
 QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋，所以採「重建同名封包」。
 `verify` 檢查：腳本解析後原樣寫回一致、含腳本的封包原樣重建與原檔逐位元組一致、
@@ -86,12 +91,12 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
 
 ### 方案 A 的完整步驟
 
-1. 產生借字表：`galtl.engines.bgi.make_charmap(entries)` 得到 `{原字: 借用 CP932 字}`，
-   放進專案 options 的 `charmap`；`inject` 會自動替換，替換後仍無法編碼的條目由 `verify` 列出。
+1. 借字表：options `charmap` 預設 `"auto"`，`inject` 發現 CP932 沒有的字就自動產生
+   `{原字: 借用 CP932 字}`（同 BGI）；也可自己給字典（給 `{}` 等於關閉，缺字的句子保留原文並由 `verify` 列出）。
 2. 指定字型名：專案 options 加 `"font_name": "GalTL Gothic"`（**只能用 CP932 字，建議英數**，
    遊戲以 ANSI 把字型名交給 Windows）。
 3. `repack`：除了含劇本的封包，還會重建含 `misc\ConfigDefault.txt` 的封包（本作為 `data7.pack`），
-   把 `FontName0`〜`FontName7` 改成上面的名字；另輸出 `galtl_charmap.json`。成品：
+   把 `FontName0`〜`FontName7` 改成上面的名字（找不到這個檔就略過，由 `verify` 提醒手動設定）；另輸出 `galtl_charmap.json`。成品：
    ```
    out/GameData/data5.pack         劇本
    out/GameData/data7.pack         預設設定（字型名）

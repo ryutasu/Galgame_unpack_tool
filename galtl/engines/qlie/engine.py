@@ -18,7 +18,9 @@ repack 把改過的腳本寫回它們原本所在的封包，以「相對遊戲�
 
 options：
     scripts   要抽取的腳本目錄前綴（不分大小寫），預設 ["senario\\\\", "scenario\\\\"]
-    charmap   借字表 {缺字: 借用 CP932 字}，見 galtl/engines/bgi/CHINESE_DISPLAY.md 與本目錄 README
+    charmap   借字表 {缺字: 借用 CP932 字}；預設 "auto"：inject 時有缺字就自動產生（存 work/charmap.json），
+              repack 把實際用到的表輸出成 out/galtl_charmap.json（做借字字型用）
+    allow_patched  允許解包本工具輸出的漢化後封包（collab.from_game 從漢化版抽譯文時用）；預設拒絕
     font_name 遊戲用的字型名（例如 galtl.tools.fontgen 產生的借字字型）：repack 會一併重建
               含 misc\\ConfigDefault.txt 的封包，把 FontName0〜7 改成它
 """
@@ -147,7 +149,7 @@ def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> by
             if t is not None:
                 indent = out[i][:len(out[i]) - len(out[i].lstrip(" \t"))]
                 args = out[i].strip(" \t").split(",")
-                args[u["arg"]] = t.replace(",", "，")
+                args[u["arg"]] = t.replace(",", "，").replace("\n", "")  # 換行會把指令行拆成兩行
                 out[i] = indent + ",".join(args)
             continue
         # 空行會把一句拆成兩句（條目數就對不上），一律丟掉
@@ -178,6 +180,8 @@ class QlieEngine(Engine):
     def detect(cls, game_dir):
         packs = sorted(Path(game_dir).glob("GameData/*.pack"))
         for p in packs[:1]:
+            if p.stat().st_size < 0x1C:
+                return 0.0
             with open(p, "rb") as f:
                 f.seek(-0x1C, 2)
                 tail = f.read(16)
@@ -208,18 +212,26 @@ class QlieEngine(Engine):
         self.__dict__.pop("_keys", None)
         packs, scripts, index = [], {}, {}
         files = sorted(game_dir.glob("GameData/*.pack"))
-        for n, f in enumerate(files):
-            self.report(f"解包 {f.name}", n / len(files))
-            p = self._open(game_dir, f.name)
-            packs.append({"name": f.name, "sha1": _sha1(f)})
-            for i, e in enumerate(p.entries):
-                low = e.name.lower()
-                index[low] = [f.name, i]  # 後面的封包覆蓋前面的
-                if low.endswith(".s") and low.startswith(prefixes):
-                    dst = orig / e.name.replace("\\", "/")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(p.read(e))
-                    scripts[e.name] = f.name
+        try:
+            for n, f in enumerate(files):
+                self.report(f"解包 {f.name}", n / len(files))
+                p = self._open(game_dir, f.name)
+                if p.patched and not self.options.get("allow_patched"):
+                    raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包")
+                packs.append({"name": f.name, "sha1": _sha1(f)})
+                for i, e in enumerate(p.entries):
+                    low = e.name.lower()
+                    index[low] = [f.name, i]  # 後面的封包覆蓋前面的
+                    if low.endswith(".s") and low.startswith(prefixes):
+                        if ".." in low.split("\\") or ":" in low:
+                            raise ValueError(f"GameData/{f.name}：封包內檔名不合法（{e.name}），疑似損壞")
+                        dst = orig / e.name.replace("\\", "/")
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.write_bytes(p.read(e))
+                        scripts[e.name] = f.name
+        finally:  # 不留著遊戲封包的 mmap（Windows 上會鎖住檔案，之後換檔會失敗）
+            for p in self.__dict__.pop("_packs", {}).values():
+                p.close()
         if not scripts:
             raise ValueError("找不到劇本腳本：請在 options.scripts 指定腳本目錄（例如 senario\\）")
         state = {"game_dir": str(game_dir), "packs": packs, "scripts": scripts, "index": index}
@@ -239,10 +251,13 @@ class QlieEngine(Engine):
         index = state["index"]
         out, names = [], {}
         scripts = sorted(state["scripts"])
+        stems = [n.replace("\\", "/").rsplit("/", 1)[-1][:-2].lower() for n in scripts]
         for n, name in enumerate(scripts):
             self.report("抽取文本", n / len(scripts))
             path = name.replace("\\", "/")
             scene = path.rsplit("/", 1)[-1][:-2]
+            if stems.count(scene.lower()) > 1:  # 不同目錄同名（例如多個 main.s）才用完整路徑，免得併成一個場景
+                scene = path[:-2]
             units, _ = parse((work_dir / "orig" / path).read_bytes().decode("cp932"))
             for k, u in enumerate(units):
                 key = str(k)  # 單元序號：回寫不改變單元數，漢化後的遊戲重抽 id 也一樣
@@ -274,14 +289,24 @@ class QlieEngine(Engine):
                 return hit[:-4]
         return None
 
-    def _encoder(self):
-        charmap = str.maketrans(self.options["charmap"]) if self.options.get("charmap") else None
-        return (lambda s: (s.translate(charmap) if charmap else s).encode("cp932")), charmap
+    def _charmap(self, work_dir: Path) -> dict:
+        """實際套用的借字表：options.charmap 為字典就用它；預設 "auto" 用 inject 算出的 work/charmap.json。"""
+        cmap = self.options.get("charmap", "auto")
+        if cmap == "auto":
+            f = Path(work_dir) / "charmap.json"
+            return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        return cmap if isinstance(cmap, dict) else {}
 
     def inject(self, work_dir, entries):
         work_dir = Path(work_dir)
         state = self._state(work_dir)
-        encode, charmap = self._encoder()
+        (work_dir / "charmap.json").unlink(missing_ok=True)
+        if self.options.get("charmap", "auto") == "auto" and any(
+                e.target and bgi_inject.missing(e.target) for e in entries):
+            cmap = bgi_inject.build_charmap([t for e in entries for t in (e.source, e.target)])
+            (work_dir / "charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
+        charmap = str.maketrans(self._charmap(work_dir)) or None
+        encode = lambda s: (s.translate(charmap) if charmap else s).encode("cp932")  # noqa: E731
         repl: dict[str, dict[str, str]] = {}
         names, missing = {}, {}
         for e in entries:
@@ -291,7 +316,7 @@ class QlieEngine(Engine):
             if lack:
                 missing[e.id] = lack  # 保留原文，verify 會列出
             elif e.meta.get("kind") == "name":
-                names[e.source] = e.target.replace(",", "，")
+                names[e.source] = e.target.replace(",", "，").replace("\n", "")  # 名字欄不能換行
             else:
                 repl.setdefault(e.meta["file"], {})[e.meta["key"]] = e.target
         dst = work_dir / "scripts"
@@ -317,21 +342,21 @@ class QlieEngine(Engine):
             if new.is_file() and new.read_bytes() != (work_dir / "orig" / path).read_bytes():
                 changed.setdefault(pack_name, {})[name] = new.read_bytes()
         font = self.options.get("font_name")
-        if font:
-            pack_name, name, body = self._font_config(game_dir, state, font)
-            changed.setdefault(pack_name, {})[name] = body
+        conf = self._font_config(game_dir, state, font) if font else None
+        if conf:
+            changed.setdefault(conf[0], {})[conf[1]] = conf[2]
         if not changed:
             raise ValueError("沒有任何改動的腳本，先 inject")
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
-        if self.options.get("charmap"):  # 多人合併時從成品還原譯文用
-            (out_dir / "galtl_charmap.json").write_text(
-                json.dumps(self.options["charmap"], ensure_ascii=False, indent=1), encoding="utf-8")
+        cmap = self._charmap(work_dir)
+        if cmap:  # 實際套用的借字表：做借字字型、多人合併時從成品還原譯文用
+            (out_dir / "galtl_charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
         for n, (pack_name, repl) in enumerate(sorted(changed.items())):
             self.report(f"重建 GameData/{pack_name}", n / len(changed))
             qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)
         self.report("封包完成", 1.0)
 
-    def _font_config(self, game_dir: Path, state: dict, font: str) -> tuple[str, str, bytes]:
+    def _font_config(self, game_dir: Path, state: dict, font: str) -> tuple[str, str, bytes] | None:
         """預設設定檔（misc\\ConfigDefault.txt）的 FontName0〜7 全改成 font。
 
         遊戲重設設定（Misc_Config_Reset，推測含第一次啟動）時讀這個檔；字型名以 CP932 交給 CreateFontIndirectA。
@@ -342,14 +367,12 @@ class QlieEngine(Engine):
             raise ValueError(f"字型名「{font}」不是 CP932 能表示的字，遊戲無法指定；請用英數字型名") from None
         key = next((k for k in state["index"] if k.endswith("configdefault.txt")), None)
         if key is None:
-            raise ValueError("封包裡找不到 ConfigDefault.txt，無法自動設定字型")
+            return None  # 別的 QLIE 作品可能沒有；verify 會提醒手動設定字型
         pack_name, i = state["index"][key]
         p = self._open(game_dir, pack_name)
         e = p.entries[i]
         body, n = re.subn(rb"(?m)^(FontName\d+=)[^\r\n]*", lambda m: m.group(1) + enc, p.read(e))
-        if not n:
-            raise ValueError(f"{e.name} 裡沒有 FontName 設定")
-        return pack_name, e.name, body
+        return (pack_name, e.name, body) if n else None
 
     def verify(self, work_dir):
         """不改譯文時：腳本回寫與原檔一致；含腳本的封包原樣重建逐位元組一致；改過的腳本加密後讀得回來。"""
@@ -358,7 +381,9 @@ class QlieEngine(Engine):
         state = self._state(work_dir)
         game_dir = Path(state["game_dir"])
         problems = []
-        encode, _ = self._encoder()
+        font = self.options.get("font_name")
+        if font and not self._font_config(game_dir, state, font):
+            problems.append(f"找不到含 FontName 的 ConfigDefault.txt：字型「{font}」沒有自動設定，請在遊戲設定裡手動選")
         sha = {p["name"]: p["sha1"] for p in state["packs"]}
         for name in state["scripts"]:
             raw = (work_dir / "orig" / name.replace("\\", "/")).read_bytes()
@@ -367,8 +392,9 @@ class QlieEngine(Engine):
         with tempfile.TemporaryDirectory() as tmp:
             for pack_name in sorted(set(state["scripts"].values())):
                 src = game_dir / "GameData" / pack_name
-                if _sha1(src) != sha.get(pack_name):
-                    problems.append(f"GameData/{pack_name}：遊戲檔在解包後被改過，請重新解包")
+                if _sha1(src) != sha.get(pack_name):  # 成品仍以解包時的原文產生，不必重新解包
+                    problems.append(f"GameData/{pack_name}：遊戲裡的檔案已被換成漢化後的版本，"
+                                    "略過原樣重建檢查；不需要重新解包")
                     continue
                 p = self._open(game_dir, pack_name)
                 out = Path(tmp) / pack_name
@@ -396,22 +422,20 @@ class QlieEngine(Engine):
         if key is None:
             return None
         cache = work_dir / "res"
-        base = key.replace("\\", "_")
-        hit = next(cache.glob(base + "*"), None) if cache.exists() else None
-        if hit:
-            return hit
+        dst = cache / key.replace("\\", "_")
+        if dst.exists():
+            return dst
         pack_name, i = state["index"][key]
         try:
             p = self._open(Path(state["game_dir"]), pack_name)
             data = p.read(p.entries[i])
             if data[:4] == b"DPNG":
                 data = qpack.dpng_to_png(data)
-        except (OSError, ValueError, IndexError):
+        except Exception:  # 壞圖、壞封包只影響預覽
             return None
         if not data or data[:4] in (b"abmp", b"BM8W"):  # 動態圖/遮罩不支援
             return None
         cache.mkdir(parents=True, exist_ok=True)
-        dst = cache / base
         tmp = dst.with_name(dst.name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(dst)

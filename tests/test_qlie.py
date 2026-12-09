@@ -16,6 +16,7 @@ from galtl.engines.qlie.engine import parse
 RNG = random.Random(7)
 KEY_FILE = bytes(RNG.randrange(256) for _ in range(0x1000))
 GAME_KEY = bytes(RNG.randrange(256) for _ in range(0x100))
+PACK_KEY = bytes(RNG.randrange(256) for _ in range(0x400))
 
 
 def _1pc(data: bytes) -> bytes:
@@ -26,12 +27,14 @@ def _1pc(data: bytes) -> bytes:
 def build_pack(path: Path, files: dict[str, bytes], compress=()):
     key_area = b"HashVer1.4" + bytes(RNG.randrange(256) for _ in range(0x500))
     arc_key = qp.arc_hash(key_area[-0x400:-0x300]) & 0x0FFFFFFF
-    body, index = bytearray(), bytearray()
+    body, index, kf = bytearray(), bytearray(), KEY_FILE
     for name, plain in files.items():
         raw = name.encode("cp932")
         e = qp.PackEntry(name, raw, 0, 0, 0, 0, 1, 0)
         data = _1pc(plain) if name in compress else plain
-        enc = qp._crypt_v3(data, raw, arc_key, KEY_FILE, GAME_KEY, False)
+        enc = qp._crypt_v3(data, raw, arc_key, kf, GAME_KEY, False)
+        if "pack_keyfile" in name and kf is KEY_FILE:
+            kf = plain  # 之後的檔案改用包內金鑰加密（同遊戲）
         n = len(raw)
         key = n + (arc_key ^ 0x3E)
         ename = bytes(b ^ ((((k + 1) ^ key) + k + 1) & 0xFF) for k, b in enumerate(raw))
@@ -96,7 +99,8 @@ def game(tmp_path):
     (g / "DLL").mkdir()
     (g / "DLL" / "key.fkey").write_bytes(KEY_FILE)
     (g / "game.exe").write_bytes(b"MZ..IconKeyImage\x0cPicture.Data\x0a\x00\x01\x00\x00\x05TIcon" + GAME_KEY + b"..")
-    build_pack(g / "GameData" / "data0.pack", {"senario\\a01.s": SCRIPT, "system\\x.dat": b"x" * 37},
+    build_pack(g / "GameData" / "data0.pack", {"pack_keyfile_t.key": PACK_KEY, "senario\\a01.s": SCRIPT,
+                                               "system\\x.dat": b"x" * 37},
                compress={"senario\\a01.s"})
     px = bytes(RNG.randrange(256) for _ in range(6 * 5 * 4))
     sprite = _dpng(8, 5, [(2, 0, 6, 3, _png(6, 3, px[:72], [4, 1, 3])), (2, 3, 6, 2, _png(6, 2, px[72:], [2, 4]))])
@@ -115,18 +119,33 @@ def test_crypt_and_1pc_roundtrip():
     assert qp.find_game_key_bytes(b"..IconKeyImage..Picture.Data..\x05TIcon" + GAME_KEY) == GAME_KEY
 
 
+def test_1pc_dictionary_and_bad_input():
+    # 兩塊：第一塊 32 位元計數、0x80 → "ab"；第二塊 16 位元計數旗標下的字典為自身
+    pair = b"\xff\x61\x62\xff" + struct.pack("<I", 3) + b"\x80\x80\x80"
+    ident = b"\xff\x80\xff" + struct.pack("<I", 2) + b"xy"
+    assert qp.decompress(b"1PC\xff" + struct.pack("<II", 0, 8) + pair + ident) == b"abababxy"
+    wide = b"\xff\x61\x62\xff" + struct.pack("<H", 2) + b"\x80z"
+    assert qp.decompress(b"1PC\xff" + struct.pack("<II", 1, 3) + wide) == b"abz"
+    loop = bytes([1, 1, 0, 0, 0, 0xFF, 130, 0xFF]) + struct.pack("<I", 1) + b"\x00"  # 0→1→0 循環
+    with pytest.raises(ValueError):
+        qp.decompress(b"1PC\xff" + struct.pack("<II", 0, 10) + loop)
+    with pytest.raises(ValueError):  # 超過宣告長度
+        qp.decompress(b"1PC\xff" + struct.pack("<II", 0, 2) + pair + ident)
+
+
 def test_pack_rebuild_identical(game, tmp_path):
     g, _ = game
     src = g / "GameData" / "data0.pack"
     p = qp.Pack(src, KEY_FILE, GAME_KEY)
-    assert [e.name for e in p.entries] == ["senario\\a01.s", "system\\x.dat"]
-    assert p.read(p.entries[0]) == SCRIPT
+    assert [e.name for e in p.entries] == ["pack_keyfile_t.key", "senario\\a01.s", "system\\x.dat"]
+    assert p.read(p.entries[0]) == PACK_KEY and p.entries[1].key_file == PACK_KEY  # 換成包內金鑰
+    assert p.read(p.entries[1]) == SCRIPT and not p.patched
     qp.write_pack(p, {}, tmp_path / "same.pack")
     assert (tmp_path / "same.pack").read_bytes() == src.read_bytes()
     qp.write_pack(p, {"senario\\a01.s": b"new"}, tmp_path / "new.pack")
     q = qp.Pack(tmp_path / "new.pack", KEY_FILE, GAME_KEY)
-    assert q.read(q.entries[0]) == b"new" and q.read(q.entries[1]) == b"x" * 37
-    assert q.entries[0].hash == qp.arc_hash(q.raw(q.entries[0]))
+    assert q.read(q.entries[1]) == b"new" and q.read(q.entries[2]) == b"x" * 37
+    assert q.entries[1].hash == qp.arc_hash(q.raw(q.entries[1])) and q.patched
 
 
 def test_dpng_to_png(game):
@@ -173,25 +192,29 @@ def test_engine_roundtrip(game, tmp_path):
     by["地の文その一\n地の文その二[n]続き"].target = "旁白一\n旁白二[n]接續\n\n^多一行"  # 空行要被丟掉
     by["はい"].target = "是"
     by["あい"].target = "小愛"
-    by["「声なし」"].target = "这"  # CP932 沒有
+    by["「声なし」"].target = "这"  # CP932 沒有：預設 auto 借字
     eng.inject(work, entries)
     eng.repack(work, out)
     assert sorted(p.relative_to(out).as_posix() for p in out.rglob("*.pack")) == ["GameData/data0.pack"]
     q = qp.Pack(out / "GameData" / "data0.pack", KEY_FILE, GAME_KEY)
-    text = q.read(q.entries[0]).decode("cp932").split("\r\n")
+    text = q.read(q.entries[1]).decode("cp932").split("\r\n")
     q.close()  # Windows：mmap 沒關，下一次 repack 就覆寫不了
     assert "AAA_0001,小愛,「早安，好」" in text
-    assert "none,小愛,「声なし」" in text
+    cmap = json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8"))
+    assert list(cmap) == ["这"] and f"none,小愛,{cmap['这']}" in text
     assert text[8:11] == ["旁白一", "旁白二[n]接續", "　^多一行"]
     assert "^select,是,いいえ" in text
-    assert any("这" in p for p in eng.verify(work))
+    assert eng.verify(work) == []
+    assert cls.out_extras == ("galtl_charmap.json",)
 
+    eng.options["charmap"] = {}  # 關掉自動借字：缺字的句子保留原文並列出
+    eng.inject(work, entries)
+    assert any("这" in p for p in eng.verify(work))
     eng.options["charmap"] = {"这": "這"}
     eng.inject(work, entries)
     assert eng.verify(work) == []
     eng.repack(work, out)
     assert json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8")) == {"这": "這"}
-    assert cls.out_extras == ("galtl_charmap.json",)
 
     # 漢化後的遊戲資料夾重抽：條目數、順序、id 與原版一致（多人合併靠這個）
     done = tmp_path / "done"
@@ -199,7 +222,9 @@ def test_engine_roundtrip(game, tmp_path):
     shutil.copy(out / "GameData" / "data0.pack", done / "GameData" / "data0.pack")
     work2 = tmp_path / "work2"
     work2.mkdir()
-    eng2 = cls()
+    with pytest.raises(ValueError, match="漢化後"):
+        cls().unpack(done, work2)  # 成品不能當原版解包
+    eng2 = cls({"allow_patched": True})
     eng2.unpack(done, work2)
     again = eng2.extract(work2)
     assert [e.id for e in again] == [e.id for e in entries]
@@ -231,7 +256,7 @@ def test_real_game(tmp_path):
     for f in Path(REAL, "GameData").glob("*.pack"):
         new = out / "GameData" / f.name
         shutil.copy(new, done / "GameData" / f.name) if new.exists() else (done / "GameData" / f.name).symlink_to(f)
-    eng2 = engine.get("qlie")()
+    eng2 = engine.get("qlie")({"allow_patched": True})
     (tmp_path / "w2").mkdir()
     eng2.unpack(done, tmp_path / "w2")
     assert [e.id for e in eng2.extract(tmp_path / "w2")] == [e.id for e in entries]
@@ -253,3 +278,49 @@ def test_font_name_rewrites_config(game, tmp_path):
     eng.options["font_name"] = "这"  # CP932 沒有，遊戲無法指定
     with pytest.raises(ValueError):
         eng.repack(work, out)
+
+
+def test_rejects_bad_packs_and_inputs(game, tmp_path):
+    g, _ = game
+    eng = engine.get("qlie")()
+    (g / "GameData" / "a.pack").write_bytes(b"tiny")  # 排在最前、太小：偵測不可丟例外
+    assert eng.detect(g) == 0.0
+    (g / "GameData" / "a.pack").unlink()
+
+    build_pack(g / "GameData" / "data9.pack", {"senario\\..\\..\\evil.s": b"x"})
+    with pytest.raises(ValueError, match="不合法"):
+        eng.unpack(g, tmp_path)
+    assert not (tmp_path.parent / "evil.s").exists()
+    (g / "GameData" / "data9.pack").unlink()
+
+    assert qp.dpng_to_png(b"DPNG" + struct.pack("<IiII", 1, 1, 0xFFFFFF, 0xFFFFFF)) is None  # 尺寸離譜
+
+
+def test_newlines_font_skip_and_scene_names(game, tmp_path):
+    g, _ = game
+    build_pack(g / "GameData" / "data2.pack", {"senario\\sub\\a01.s": "^select,x,y\r\n".encode("cp932")})
+    eng = engine.get("qlie")({"font_name": "Foo"})
+    eng.unpack(g, tmp_path)
+    entries = eng.extract(tmp_path)
+    scenes = {e.scene for e in entries}
+    assert {"senario/a01", "senario/sub/a01"} <= scenes  # 同名腳本不併成一個場景
+    for e in entries:
+        if e.source in ("はい", "あい"):
+            e.target = "換\n行"
+    eng.inject(tmp_path, entries)
+    text = (tmp_path / "scripts" / "senario" / "a01.s").read_bytes().decode("cp932")
+    assert "^select,換行,いいえ" in text and "AAA_0001,換行,「おはよう」" in text
+    assert [e.id for e in engine.get("qlie")().extract(tmp_path)] == [e.id for e in entries]
+
+    (tmp_path / "res").mkdir()
+    voice = next(e.meta["voice"] for e in entries if e.meta.get("voice"))
+    (tmp_path / "res" / "ボイス_aaa_0001.ogg.tmp").write_bytes(b"half")  # 上次沒寫完的殘檔
+    # 用臨時實例：resource 會快取封包的 mmap，Windows 上之後就改寫不了遊戲檔
+    assert engine.get("qlie")().resource(tmp_path, voice).read_bytes() == b"OggS fake"
+
+    # 這個假遊戲有 ConfigDefault.txt；拿掉後 font_name 只警告、照樣打包
+    build_pack(g / "GameData" / "data1.pack", {"ボイス\\aaa_0001.ogg": b"OggS fake"})
+    eng.unpack(g, tmp_path)
+    eng.inject(tmp_path, entries)
+    eng.repack(tmp_path, tmp_path / "out")
+    assert any("Foo" in p for p in eng.verify(tmp_path))

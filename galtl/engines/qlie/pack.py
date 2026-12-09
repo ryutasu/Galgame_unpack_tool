@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 M64 = (1 << 64) - 1
+MARK = b"GALTL-PATCHED\0"  # write_pack 有替換檔案時寫在索引前，見 Pack.patched
+MAX_PIXELS = 8192 * 8192
 
 
 def _padd(a: int, b: int, hi: int) -> int:
@@ -179,6 +181,10 @@ def decompress(buf: bytes) -> bytes:
                     out.append(x)
                 else:
                     stack.append(n1[x]); stack.append(n0[x])
+                    if len(stack) > 512:  # 正常字典最多展開 256 層；超過就是循環（壞檔）
+                        raise ValueError("1PC 字典有循環")
+            if len(out) > size:
+                raise ValueError("1PC 解壓超過宣告長度")
         src += count
     if len(out) != size:
         raise ValueError(f"1PC 解壓長度不符：{len(out)} != {size}")
@@ -230,12 +236,13 @@ class Pack:
         count, self.index_offset = struct.unpack_from("<IQ", tail, 0x10)
         self.arc_key = arc_hash(bytes(self.data[-0x41C:-0x31C])) & 0x0FFFFFFF
         self.game_key = game_key
-        self.key_file = key_file
         self.entries: list[PackEntry] = []
+        self.index_pos: list[int] = []  # 各筆在索引裡的位置（重建時原樣搬加密檔名）
         pos = self.index_offset
         d = self.data
         kf = key_file
         for _ in range(count):
+            self.index_pos.append(pos)
             n, = struct.unpack_from("<H", d, pos)
             raw = bytearray(d[pos + 2:pos + 2 + n])
             key = n + (self.arc_key ^ 0x3E)
@@ -249,6 +256,7 @@ class Pack:
             if kf is not None and "pack_keyfile" in e.name and kf is key_file:
                 kf = self.read(e)
         self.index_end = pos
+        self.patched = bytes(d[max(0, self.index_offset - len(MARK)):self.index_offset]) == MARK
 
     def close(self) -> None:
         """釋放 mmap（Windows 上沒關就不能刪/覆寫該檔）。"""
@@ -295,9 +303,10 @@ def write_pack(src: Pack, replace: dict[str, bytes], out: Path) -> None:
         e.offset = len(body)
         body += blob
     index = bytearray()
-    for e, orig in zip(entries, src.entries):
+    if replace:
+        body += MARK  # 資料區與索引之間的標記：遊戲不讀，unpack 據此認出本工具的成品
+    for e, pos in zip(entries, src.index_pos):
         # 名字原樣搬加密後的位元組（名長沒變）
-        pos = _index_pos(src, orig)
         n, = struct.unpack_from("<H", src.data, pos)
         index += bytes(src.data[pos:pos + 2 + n])
         index += struct.pack("<QIIIII", e.offset, e.size, e.unpacked, e.packed, e.method, e.hash)
@@ -306,15 +315,6 @@ def write_pack(src: Pack, replace: dict[str, bytes], out: Path) -> None:
     body += bytes(src.data[src.index_end:-0x1C])  # key 區
     body += src.version + struct.pack("<IQ", len(entries), index_offset)
     Path(out).write_bytes(body)
-
-
-def _index_pos(src: Pack, e: PackEntry) -> int:
-    if not hasattr(src, "_pos"):
-        src._pos, pos = {}, src.index_offset
-        for x in src.entries:
-            src._pos[id(x)] = pos
-            pos += 2 + struct.unpack_from("<H", src.data, pos)[0] + 28
-    return src._pos[id(e)]
 
 
 def _chunk(tag: bytes, body: bytes) -> bytes:
@@ -354,7 +354,7 @@ def _png_pixels(png: bytes):
     if png[:8] != b"\x89PNG\r\n\x1a\n":
         return None
     w, h, depth, ctype, _, _, interlace = struct.unpack_from(">IIBBBBB", png, 16)
-    if depth != 8 or interlace or ctype not in (2, 6):
+    if depth != 8 or interlace or ctype not in (2, 6) or not 0 < w * h <= MAX_PIXELS:
         return None
     idat, p = bytearray(), 8
     while p < len(png):
@@ -377,6 +377,8 @@ def dpng_to_png(data: bytes) -> bytes | None:
     if data[:4] != b"DPNG":
         return None
     n, w, h = struct.unpack_from("<iII", data, 8)
+    if not 0 < w * h <= MAX_PIXELS:
+        return None
     canvas = bytearray(w * h * 4)
     pos = 0x14
     for _ in range(n):
@@ -386,7 +388,7 @@ def dpng_to_png(data: bytes) -> bytes | None:
         if not size:
             continue
         tile = _png_pixels(png)
-        if tile is None:
+        if tile is None or not (0 <= x < w and 0 <= y < h):
             return None
         tw, th, px = tile
         for r in range(min(th, h - y)):
