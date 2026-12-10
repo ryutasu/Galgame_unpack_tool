@@ -27,10 +27,14 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         font_ok = fontgen.self_check(tmp)  # fontTools 的表格模組是動態載入，確認有打包進去
     base = fontgen.bundled_font()  # 打包版要內附底字型，從原始碼執行可以沒有
-    font_ok = font_ok and (base is not None or not getattr(sys, "frozen", False))
+    frozen = getattr(sys, "frozen", False)
+    font_ok = font_ok and (base is not None or not frozen)
+    from galtl.engines.bgi.engine import BgiEngine
+    from galtl.tools import compat
+    compat_ok = compat.available(BgiEngine) or not frozen  # 打包版要內附相容元件，從原始碼執行可以沒有
     MainWindow().close()
-    print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base)
-    return 0 if names and names == child and any(presets.values()) and font_ok else 1
+    print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base, "compat", compat_ok)
+    return 0 if names and names == child and any(presets.values()) and font_ok and compat_ok else 1
 
 
 def main() -> int:

@@ -1,0 +1,78 @@
+"""免轉區輸出：把相容元件（compat/）放進「輸出完整遊戲」的成品。
+
+成品配置（一份多語言）：
+    原版檔案（不覆蓋）、<代理名>.dll、galtl_locale.ini、<exe>_JP/_CHT/_CHS.exe 啟動檔、
+    fonts/（內建 Noto Sans CJK）、lang/<語言>/（這個專案的成品與 font/ 裡的字型）
+不同語言的專案依序輸出到同一個資料夾，就得到一份多語言版；ini 會合併，不覆蓋其他語言。
+單一語言版：ini 的 lang 寫死、不放啟動檔，雙擊原版 exe 就是該語言。
+
+元件二進位只在 Windows 版內附（建置時由 compat\\build.bat 產生到 compat_bin/）。
+"""
+from __future__ import annotations
+
+import configparser
+import re
+from pathlib import Path
+
+from . import fontgen
+
+BIN_DIR = Path(__file__).with_name("compat_bin")
+LAUNCHER = "galtl_launcher.exe"
+INI = "galtl_locale.ini"
+SUFFIX = {"ja": "JP", "zh-Hant": "CHT", "zh-Hans": "CHS"}
+NOTO = {"ja": "Noto Sans CJK JP", "zh-Hant": "Noto Sans CJK TC", "zh-Hans": "Noto Sans CJK SC"}
+FONT_EXT = {".ttf", ".otf", ".ttc"}
+_NOT_GAME = re.compile(r"uninst|bhvc|setup|config|launcher|_(JP|CHT|CHS)$", re.I)
+
+
+def available(engine_cls) -> bool:
+    """這個引擎支援免轉區，而且元件二進位有內附（Windows 版）。"""
+    proxy = getattr(engine_cls, "compat_proxy", "")
+    return bool(proxy) and (BIN_DIR / proxy).is_file() and (BIN_DIR / LAUNCHER).is_file()
+
+
+def main_exe(game: Path) -> Path | None:
+    """遊戲主程式：根目錄最大的 .exe，排除解除安裝、設定工具與我們的啟動檔。"""
+    exes = [p for p in Path(game).glob("*.exe") if not _NOT_GAME.search(p.stem)]
+    return max(exes, key=lambda p: p.stat().st_size, default=None)
+
+
+def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -> dict[str, Path]:
+    """要放進成品的元件檔案 {相對路徑: 來源}（不含 ini 與這個專案的成品）。"""
+    exe = main_exe(game)
+    if exe is None:
+        raise ValueError(f"在 {game} 找不到遊戲主程式（.exe）")
+    out = {engine_cls.compat_proxy: BIN_DIR / engine_cls.compat_proxy}
+    if mode == "multi":
+        for code in ("ja", lang):
+            out[f"{exe.stem}_{SUFFIX.get(code, code)}.exe"] = BIN_DIR / LAUNCHER
+    base = fontgen.BASE_DIR
+    if (base / fontgen.BASE_FONT).is_file():  # 日文與沒指定字型的語言都用它；玩家不必安裝
+        out[f"fonts/{fontgen.BASE_FONT}"] = base / fontgen.BASE_FONT
+        out[f"fonts/{fontgen.BASE_LICENSE}"] = base / fontgen.BASE_LICENSE
+    if font_dir and font_dir.is_dir():  # 專案 font/ 的字型（借字字型或自備字型）只給這個語言私有載入
+        for f in sorted(font_dir.rglob("*")):
+            if f.is_file() and (f.suffix.lower() in FONT_EXT or f.name.upper().startswith("OFL")):
+                out[f"lang/{lang}/fonts/{f.name}"] = f
+    return out
+
+
+def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_name: str = "") -> Path:
+    """寫入（或合併）成品的 galtl_locale.ini（UTF-16：日文字型名與鍵值才讀得對）。"""
+    path = Path(dest) / INI
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.optionxform = str  # 保留大小寫：字型名是鍵
+    if path.is_file():
+        ini.read(path, encoding="utf-16")
+    values = {"locale": {"codepage": "932", "lang": lang if mode == "single" else ""},
+              "launcher": {"exe": main_exe(game).name},
+              f"fonts.{lang}": {"*": font_name or NOTO.get(lang, NOTO["zh-Hant"])},
+              **({"fonts.ja": {"*": NOTO["ja"]}} if mode == "multi" else {})}
+    for sec, kv in [*getattr(engine_cls, "compat_ini", {}).items(), *values.items()]:
+        if not ini.has_section(sec):
+            ini.add_section(sec)
+        for k, v in kv.items():
+            ini[sec][k] = v
+    with open(path, "w", encoding="utf-16") as f:
+        ini.write(f, space_around_delimiters=False)
+    return path

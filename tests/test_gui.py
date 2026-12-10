@@ -629,3 +629,87 @@ def test_user_layout_wins_and_reset(win, qtbot):
     w2.choose_layout(LAYOUTS[4])  # 4K 100%：介面縮放 150% 下次生效，這次先放大字級頂著
     assert float(QSettings("galtl", "gui").value("ui_scale")) == 1.5 and w2.text_pt == 21
     assert QSettings("galtl", "gui").value("layout/preset") == LAYOUTS[4][0]
+
+
+class CompatEngine(LinesEngine):
+    compat_proxy = "winmm.dll"
+    compat_ini = {"save": {"dirs": "UserData"}}
+
+
+def _fake_compat(tmp_path, monkeypatch):
+    from galtl.tools import compat, fontgen
+    bins, base = tmp_path / "bin", tmp_path / "basefont"
+    bins.mkdir()
+    base.mkdir()
+    (bins / "winmm.dll").write_bytes(b"dll")
+    (bins / compat.LAUNCHER).write_bytes(b"launcher")
+    (base / fontgen.BASE_FONT).write_bytes(b"noto")
+    (base / fontgen.BASE_LICENSE).write_bytes(b"ofl")
+    monkeypatch.setattr(compat, "BIN_DIR", bins)
+    monkeypatch.setattr(fontgen, "BASE_DIR", base)
+    return compat
+
+
+def test_export_locale_free_multi_language(tmp_path, monkeypatch):
+    import configparser
+    compat = _fake_compat(tmp_path, monkeypatch)
+    assert compat.available(CompatEngine) and not compat.available(LinesEngine)
+    game, dest = tmp_path / "game", tmp_path / "dest"
+    game.mkdir()
+    (game / "Houkago.exe").write_bytes(b"x" * 100)
+    (game / "Uninstaller.exe").write_bytes(b"x" * 500)  # 比較大也不能當主程式
+    (game / "data01.arc").write_bytes(b"original")
+    assert compat.main_exe(game).name == "Houkago.exe"
+    projects = {}
+    for lang in ("zh-Hant", "zh-Hans"):
+        out = tmp_path / lang / "out"
+        (tmp_path / lang / "font").mkdir(parents=True)
+        out.mkdir()
+        (out / "data01.arc").write_bytes(lang.encode())
+        (out / "galtl_charmap.json").write_text("{}", encoding="utf-8")
+        (tmp_path / lang / "font" / "GalTL Gothic.ttf").write_bytes(b"ttf")
+        (tmp_path / lang / "font" / "安裝說明.txt").write_text("x", encoding="utf-8")  # 免轉區不需要安裝說明
+        projects[lang] = out
+    export_game(game, projects["zh-Hant"], dest, compat={"engine": CompatEngine, "lang": "zh-Hant", "mode": "multi",
+                                                          "font": "GalTL Gothic"})
+    export_game(game, projects["zh-Hans"], dest, compat={"engine": CompatEngine, "lang": "zh-Hans", "mode": "multi"})
+    assert (dest / "data01.arc").read_bytes() == b"original"  # 原版不覆蓋
+    assert (dest / "lang/zh-Hant/data01.arc").read_bytes() == b"zh-Hant"
+    assert (dest / "lang/zh-Hans/data01.arc").read_bytes() == b"zh-Hans"
+    assert (dest / "lang/zh-Hant/galtl_charmap.json").is_file()
+    assert (dest / "lang/zh-Hant/fonts/GalTL Gothic.ttf").is_file()
+    assert not (dest / "漢化字型").exists() and not list(dest.rglob("安裝說明.txt"))
+    assert (dest / "winmm.dll").read_bytes() == b"dll" and (dest / "fonts/NotoSansCJK-Regular.ttc").is_file()
+    assert {p.name for p in dest.glob("Houkago_*.exe")} == {"Houkago_JP.exe", "Houkago_CHT.exe", "Houkago_CHS.exe"}
+    raw = (dest / "galtl_locale.ini").read_bytes()
+    assert raw[:2] == b"\xff\xfe"  # UTF-16LE + BOM：元件用 GetPrivateProfileStringW 讀
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.optionxform = str
+    ini.read_string(raw.decode("utf-16"))
+    assert ini["locale"]["codepage"] == "932" and ini["locale"]["lang"] == ""
+    assert ini["launcher"]["exe"] == "Houkago.exe" and ini["save"]["dirs"] == "UserData"
+    assert ini["fonts.zh-Hant"]["*"] == "GalTL Gothic"  # 專案的「遊戲用字型名稱」
+    assert ini["fonts.zh-Hans"]["*"] == "Noto Sans CJK SC" and ini["fonts.ja"]["*"] == "Noto Sans CJK JP"
+
+    single = tmp_path / "single"
+    export_game(game, projects["zh-Hans"], single, compat={"engine": CompatEngine, "lang": "zh-Hans", "mode": "single"})
+    ini.read_string((single / "galtl_locale.ini").read_text(encoding="utf-16"))
+    assert ini["locale"]["lang"] == "zh-Hans" and not list(single.glob("Houkago_*.exe"))
+
+
+def test_export_dialog_offers_locale_free(win, qtbot, tmp_path, monkeypatch):
+    from galtl.gui import app
+    compat = _fake_compat(tmp_path, monkeypatch)
+    monkeypatch.setattr(compat, "available", lambda cls: True)
+    monkeypatch.setattr(LinesEngine, "compat_proxy", "winmm.dll", raising=False)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)
+    win.pack_act.trigger()
+    qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
+    (Path(win.project.game_dir) / "game.exe").write_bytes(b"exe")
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (app.COMPAT_SINGLE, True))
+    task = win.export_game(tmp_path / "rel")
+    task.wait()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
+    lang = win.project.options.get(LANG_KEY, "zh-Hant")
+    assert (tmp_path / "rel" / "lang" / lang / "s01.lines").exists() and (tmp_path / "rel" / "winmm.dll").exists()

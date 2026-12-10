@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from galtl import engine, settings
 from galtl.project import Entry, Project, merge
+from galtl.tools import compat as compat_tool
 
 from . import theme
 from .preview import PreviewPanel
@@ -139,6 +140,10 @@ def preset_matches(label: str, data: dict, game: Path) -> bool:
 
 
 FONT_DIR = "漢化字型"
+COMPAT_MULTI = "免轉區・多語言（不需 Locale Emulator；不同語言的專案可輸出到同一資料夾）"
+COMPAT_SINGLE = "免轉區・單一語言（不需 Locale Emulator；雙擊原版執行檔就是這個語言）"
+COMPAT_OFF = "一般（和以前一樣，要用 Locale Emulator 執行）"
+COMPAT_HELP = "輸出方式：\n免轉區版會在遊戲資料夾放入相容元件與字型，原版檔案不覆蓋、可直接在中文 Windows 執行。"
 
 
 def _files(root: Path, skip=()) -> list[Path]:
@@ -165,10 +170,12 @@ class Cancelled(Exception):
     pass
 
 
-def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=()) -> int:
+def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extras=(), compat=None) -> int:
     """把遊戲資料夾完整複製到 dest，再以成品覆蓋同名檔，得到可直接執行的漢化版。
 
     專案有 font/ 時一併複製到 dest/漢化字型/。
+    compat = {"engine": 引擎類別, "lang": "zh-Hant", "mode": "multi"|"single", "font": 字型名}：免轉區版，
+    原版檔案不覆蓋，成品放 dest/lang/<語言>/，並放入相容元件、ini、啟動檔與字型（見 galtl.tools.compat）。
 
     dest 裡既有的檔案只會被同名檔覆蓋，其他一律不動。回傳複製的位元組數。
     step 由 Task 提供；使用者按取消時它會丟 Cancelled。
@@ -181,9 +188,12 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extr
     if dest == out.parent or out.parent in dest.parents:  # out/ 的上一層就是專案資料夾，打包時會清掉 out/
         raise ValueError("輸出位置不能在專案資料夾裡，請另選一個資料夾。")
     jobs = {r.as_posix(): game / r for r in _files(game) if not excluded(r.as_posix(), exclude)}
-    jobs.update({r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
+    prefix = f"lang/{compat['lang']}/" if compat else ""
+    jobs.update({prefix + r.as_posix(): out / r for r in game_outputs(out, extras)})  # 成品優先
     font = out.parent / "font"  # 借字字型、授權與安裝說明：玩家要先安裝，交付時跟著遊戲走
-    if font.is_dir():
+    if compat:  # 免轉區：字型由元件私有載入，玩家不必安裝
+        jobs.update(compat_tool.files(game, compat["engine"], compat["lang"], compat["mode"], font))
+    elif font.is_dir():
         jobs.update({f"{FONT_DIR}/{r.as_posix()}": font / r for r in _files(font)})
     total = sum(src.stat().st_size for src in jobs.values()) or 1
     done = 0
@@ -203,6 +213,8 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extr
         shutil.copystat(src, part)
         part.replace(dst)
         step(f"複製中：{rel}", done / total)
+    if compat:
+        compat_tool.write_ini(dest, game, compat["engine"], compat["lang"], compat["mode"], compat.get("font", ""))
     return done
 
 
@@ -1507,10 +1519,22 @@ class MainWindow(QMainWindow):
                 f"{dest}\n裡面已經有檔案。同名檔案會被覆蓋，其他檔案保留不動（不會刪除任何檔案）。\n\n"
                 "建議改選一個空資料夾。仍要輸出到這裡嗎？") != QMessageBox.Yes:
             return None
+        compat = None
+        if compat_tool.available(cls):  # Windows 版且引擎支援：可輸出不需 Locale Emulator 的版本
+            modes = [COMPAT_MULTI, COMPAT_SINGLE, COMPAT_OFF]
+            choice, ok = QInputDialog.getItem(self, "輸出完整遊戲", COMPAT_HELP, modes, 0, False)
+            if not ok:
+                return None
+            if choice != COMPAT_OFF:
+                compat = {"engine": cls, "lang": p.options.get(LANG_KEY, "zh-Hant"),
+                          "mode": "multi" if choice == COMPAT_MULTI else "single", "font": p.options.get(FONT_KEY, "")}
 
         def done(nbytes):
             box = QMessageBox(QMessageBox.Information, "輸出完成",
                               f"已輸出可直接執行的遊戲（{nbytes / 2**20:,.0f} MB）到：\n{dest}"
+                              + (f"\n\n免轉區：這個專案的成品在 lang/{compat['lang']}/。"
+                                 + ("用「*_CHT / *_CHS / *_JP」啟動檔選語言；其他語言的專案輸出到同一個資料夾即可加入。"
+                                    if compat["mode"] == "multi" else "雙擊原版執行檔就是這個語言。") if compat else "")
                               + (f"\n\n略過：{', '.join(exclude)}（專案設定 {EXCLUDE_KEY}）" if exclude else ""),
                               parent=self)
             open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
@@ -1521,7 +1545,7 @@ class MainWindow(QMainWindow):
 
         return self.run_task(
             "輸出完整遊戲",
-            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras), done,
+            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras, compat), done,
             cancel_text="取消",
             on_cancel=lambda: QMessageBox.information(
                 self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))

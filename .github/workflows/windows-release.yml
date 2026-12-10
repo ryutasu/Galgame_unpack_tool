@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:  # 改到打包設定時先在 PR 上驗證能打包
-    paths: [packaging/**, .github/workflows/windows-release.yml, pyproject.toml]
+    paths: [packaging/**, compat/**, .github/workflows/windows-release.yml, pyproject.toml]
 
 jobs:
   build:
@@ -18,14 +18,27 @@ jobs:
       - run: pip install ".[gui]" pyinstaller
       - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
         run: python packaging/fetch_font.py
+      - name: 建置免轉區相容元件（MSVC x86），放進 galtl/tools/compat_bin
+        shell: cmd
+        run: |
+          call compat\build.bat || exit /b 1
+          mkdir galtl\tools\compat_bin
+          copy compat\build\winmm.dll galtl\tools\compat_bin\ || exit /b 1
+          copy compat\build\version.dll galtl\tools\compat_bin\ || exit /b 1
+          copy compat\build\galtl_launcher.exe galtl\tools\compat_bin\ || exit /b 1
+      - name: 相容元件 ANSI 測試（放進 Windows 版的就是測過的這一份）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/winmm.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc
       - name: PyInstaller 打包
         run: >
           pyinstaller --noconfirm --windowed --name GalgameTL
           --collect-submodules galtl --collect-data galtl
           --collect-submodules fontTools
           --add-data "galtl/tools/fonts;galtl/tools/fonts"
+          --add-data "galtl/tools/compat_bin;galtl/tools/compat_bin"
           packaging/galtl_gui.py
-      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型、內建底字型）
+      - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型、內建底字型、免轉區元件）
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
