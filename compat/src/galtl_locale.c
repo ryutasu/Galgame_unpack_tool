@@ -26,6 +26,7 @@ static WCHAR g_ini[MAX_PATH];
 static WCHAR *g_charmap;           /* 65536 項：借用字 -> 真正的字；NULL = 無對照 */
 static WCHAR *g_fontmap;           /* GetPrivateProfileSectionW 的 "原名=新名\0...\0\0" */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
+static WCHAR g_savedirs[256];      /* [save] dirs=：依語言分開的存檔資料夾，逗號分隔 */
 
 /* ---------- 小工具 ---------- */
 
@@ -159,6 +160,7 @@ static void load_config(void)
     if (!GetEnvironmentVariableW(L"GALTL_LANG", g_lang, 64))
         GetPrivateProfileStringW(L"locale", L"lang", L"", g_lang, 64, g_ini);
 
+    GetPrivateProfileStringW(L"save", L"dirs", L"", g_savedirs, 256, g_ini);
     g_fontmap = xalloc(8192 * sizeof(WCHAR));
     if (g_fontmap && !GetPrivateProfileSectionW(L"fonts", g_fontmap, 8192, g_ini)) {
         xfree(g_fontmap);
@@ -237,17 +239,58 @@ static BOOL map_font(WCHAR *face)
     return FALSE;
 }
 
-/* 遊戲資料夾內的檔案，若 lang\<語言>\ 下有同名檔就改用它。out 容量 MAX_PATH。 */
-static const WCHAR *redirect(const WCHAR *in, WCHAR *out)
+/* 從 out 的遊戲資料夾之後逐層建立資料夾，不含最後一段 */
+static void make_parents(WCHAR *out)
+{
+    WCHAR *q;
+    for (q = out + g_dirlen; *q; q++) {
+        if (*q != L'\\') continue;
+        *q = 0;
+        CreateDirectoryW(out, NULL);
+        *q = L'\\';
+    }
+}
+
+/* 存檔資料夾（[save] dirs=）：rel 以其中一個開頭時回傳它的長度，否則 0 */
+static int save_prefix(const WCHAR *rel)
+{
+    const WCHAR *e = g_savedirs, *c;
+    while (*e) {
+        int n;
+        for (c = e; *c && *c != L','; c++) {}
+        n = (int)(c - e);
+        if (n && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, rel, n, e, n) == CSTR_EQUAL &&
+            (rel[n] == 0 || rel[n] == L'\\'))
+            return n;
+        e = *c ? c + 1 : c;
+    }
+    return 0;
+}
+
+/* 遊戲資料夾內的路徑轉向，out 容量 MAX_PATH：
+ *   存檔資料夾 <dir>\... -> <dir>\<語言>\...（讀寫都轉，存檔依語言分開；write 時先建好上層資料夾）
+ *   其他檔案：只在讀取時，若 lang\<語言>\<相對路徑> 存在就改讀它。 */
+static const WCHAR *map_path(const WCHAR *in, WCHAR *out, BOOL write)
 {
     WCHAR full[MAX_PATH];
     const WCHAR *rel;
+    int n;
     if (!g_lang[0] || !in) return in;
     if (!GetFullPathNameW(in, MAX_PATH, full, NULL)) return in;
     if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, full, g_dirlen, g_dir, g_dirlen) != CSTR_EQUAL) return in;
     rel = full + g_dirlen;
-    if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, rel, 5, L"lang\\", 5) == CSTR_EQUAL) return in;
     if (lstrlenW(g_dir) + lstrlenW(g_lang) + lstrlenW(rel) + 7 >= MAX_PATH) return in;
+    n = save_prefix(rel);
+    if (n) {
+        lstrcpynW(out, full, g_dirlen + n + 1);
+        lstrcatW(out, L"\\");
+        lstrcatW(out, g_lang);
+        lstrcatW(out, rel + n);
+        if (write) make_parents(out);
+        return out;
+    }
+    if (write) return in;
+    if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, rel, 5, L"lang\\", 5) == CSTR_EQUAL) return in;
     wsprintfW(out, L"%slang\\%s\\%s", g_dir, g_lang, rel);
     if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES) return in;
     logw(L"redirect %s", rel);
@@ -306,8 +349,7 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURI
     const WCHAR *p = w;
     HANDLE h;
     if (!w) return CreateFileA(name, acc, share, sa, disp, flags, tmpl);
-    if (!(acc & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
-        p = redirect(w, buf);
+    p = map_path(w, buf, (acc & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0);
     h = CreateFileW(p, acc, share, sa, disp, flags, tmpl);
     xfree(w);
     return h;
@@ -326,7 +368,7 @@ static HANDLE WINAPI h_FindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd)
     WIN32_FIND_DATAW fw;
     HANDLE h;
     if (!w) return FindFirstFileA(name, fd);
-    h = FindFirstFileW(redirect(w, buf), &fw);
+    h = FindFirstFileW(map_path(w, buf, FALSE), &fw);
     xfree(w);
     if (h != INVALID_HANDLE_VALUE) fd_w2a(&fw, fd);
     return h;
@@ -345,24 +387,50 @@ static DWORD WINAPI h_GetFileAttributesA(LPCSTR name)
     WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
     DWORD r;
     if (!w) return GetFileAttributesA(name);
-    r = GetFileAttributesW(redirect(w, buf));
+    r = GetFileAttributesW(map_path(w, buf, FALSE));
     xfree(w);
     return r;
 }
 
 static BOOL WINAPI h_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 {
-    WCHAR *w = a2w(name, -1, NULL);
-    BOOL r = w ? CreateDirectoryW(w, sa) : CreateDirectoryA(name, sa);
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    BOOL r = w ? CreateDirectoryW(map_path(w, buf, TRUE), sa) : CreateDirectoryA(name, sa);
     xfree(w);
     return r;
 }
 
 static BOOL WINAPI h_DeleteFileA(LPCSTR name)
 {
-    WCHAR *w = a2w(name, -1, NULL);
-    BOOL r = w ? DeleteFileW(w) : DeleteFileA(name);
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    BOOL r = w ? DeleteFileW(map_path(w, buf, TRUE)) : DeleteFileA(name);
     xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_SetFileAttributesA(LPCSTR name, DWORD a)
+{
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    BOOL r = w ? SetFileAttributesW(map_path(w, buf, TRUE), a) : SetFileAttributesA(name, a);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_MoveFileA(LPCSTR from, LPCSTR to)
+{
+    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = a2w(from, -1, NULL), *b = a2w(to, -1, NULL);
+    BOOL r = (a && b) ? MoveFileW(map_path(a, b1, TRUE), map_path(b, b2, TRUE)) : MoveFileA(from, to);
+    xfree(a);
+    xfree(b);
+    return r;
+}
+
+static BOOL WINAPI h_CopyFileA(LPCSTR from, LPCSTR to, BOOL fail)
+{
+    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = a2w(from, -1, NULL), *b = a2w(to, -1, NULL);
+    BOOL r = (a && b) ? CopyFileW(map_path(a, b1, FALSE), map_path(b, b2, TRUE), fail) : CopyFileA(from, to, fail);
+    xfree(a);
+    xfree(b);
     return r;
 }
 
@@ -745,6 +813,9 @@ static struct hook {
     H("kernel32.dll", GetFileAttributesA, h_GetFileAttributesA),
     H("kernel32.dll", CreateDirectoryA, h_CreateDirectoryA),
     H("kernel32.dll", DeleteFileA, h_DeleteFileA),
+    H("kernel32.dll", SetFileAttributesA, h_SetFileAttributesA),
+    H("kernel32.dll", MoveFileA, h_MoveFileA),
+    H("kernel32.dll", CopyFileA, h_CopyFileA),
     H("kernel32.dll", SetCurrentDirectoryA, h_SetCurrentDirectoryA),
     H("kernel32.dll", GetCurrentDirectoryA, h_GetCurrentDirectoryA),
     H("kernel32.dll", GetModuleFileNameA, h_GetModuleFileNameA),

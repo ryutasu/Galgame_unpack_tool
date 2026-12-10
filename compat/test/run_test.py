@@ -20,6 +20,9 @@ log=1
 
 [fonts]
 ＭＳ ゴシック=Noto Sans CJK TC
+
+[save]
+dirs=UserData
 """
 
 

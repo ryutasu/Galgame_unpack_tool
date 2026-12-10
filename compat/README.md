@@ -20,7 +20,7 @@
 | 類別 | 函式 | 做法 |
 |---|---|---|
 | 語系查詢 | GetACP、GetOEMCP、GetCPInfo、IsDBCSLeadByte、MultiByteToWideChar、WideCharToMultiByte、Get*DefaultLangID/LCID、GetThreadLocale、GetLocaleInfoA、CharNextA | 一律回報日文（932 / 0x0411） |
-| 檔案 | CreateFileA、FindFirstFileA/FindNextFileA、GetFileAttributesA、CreateDirectoryA、DeleteFileA、Get/SetCurrentDirectoryA、GetModuleFileNameA、GetFullPathNameA、LoadLibrary* | 檔名用 932 轉成 Unicode 再呼叫 W 版；讀檔時套用語言轉向；回傳路徑若含 932 表示不了的字（例如簡體資料夾名）改給 8.3 短路徑 |
+| 檔案 | CreateFileA、FindFirstFileA/FindNextFileA、GetFileAttributesA、CreateDirectoryA、DeleteFileA、SetFileAttributesA、MoveFileA、CopyFileA、Get/SetCurrentDirectoryA、GetModuleFileNameA、GetFullPathNameA、LoadLibrary* | 檔名用 932 轉成 Unicode 再呼叫 W 版；讀檔時套用語言轉向；回傳路徑若含 932 表示不了的字（例如簡體資料夾名）改給 8.3 短路徑 |
 | 字型 | CreateFontA、CreateFontIndirectA、EnumFontFamiliesExA、AddFontResourceA、RemoveFontResourceA | 字型名稱用 932 解讀並依 `[fonts]` 替換；`fonts\` 內的字型以 FR_PRIVATE 載入，玩家不必安裝；列舉時回報原本要求的名稱，遊戲的字型檢查照樣通過 |
 | 畫字 | TextOutA、TextOutW（只做借字反查）、ExtTextOutA、DrawTextA、GetTextExtentPoint(32)A、GetGlyphOutlineA | 改走 W 版並依借字表把借用字換回真正的字（簡體字不再需要借字字型） |
 | 視窗 | CreateWindowExA、SetWindowTextA、SetDlgItemTextA、MessageBoxA | 標題與訊息用 932 解讀後以 Unicode 設定 |
@@ -43,6 +43,8 @@
 ```
 
 讀檔時，若 `lang\<語言>\<相對路徑>` 存在就改讀它，否則讀原版；寫檔不轉向。
+`[save] dirs=` 列出的存檔資料夾例外：有語言時讀寫都轉到 `<存檔資料夾>\<語言>\`（BGI 的存檔是 `UserData\*.sud`），
+所以同一份遊戲的繁中、簡中、日文存檔互不覆蓋；沒經過啟動檔、ini 也沒設語言時維持原位置。
 語言取自環境變數 `GALTL_LANG`（啟動檔會設），沒有就用 ini 的 `lang`。後綴對照：`_JP`→`ja`、`_CHT`→`zh-Hant`、
 `_CHS`→`zh-Hans`，其他後綴原樣當語言資料夾名稱。
 
@@ -59,6 +61,9 @@ log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、�
 [fonts]
 ＭＳ ゴシック=Noto Sans CJK TC   ; 遊戲要求的字型 = 實際使用的字型
 *=Noto Sans CJK TC              ; 其他所有字型（可省略）
+
+[save]
+dirs=UserData         ; 存檔資料夾（逗號分隔）。有語言時讀寫都轉到 UserData\<語言>\，各語言存檔互不覆蓋
 
 [launcher]
 exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
@@ -77,7 +82,6 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 ## 已知限制（原型）
 
 - 只支援 64 位元 Windows（轉送目標是 SysWOW64）。
-- 存檔還沒有依語言分開。
 - 沒接管：EnumFontsA（KiriKiri 用到）、GetTextMetricsA、CreateProcessA、DT_MODIFYSTRING 回寫、非 BMP 的借字。
 - 寫檔不轉向；萬用字元搜尋只看語言資料夾或原版其中一邊，不合併兩邊的結果。
 - 防毒軟體可能對「自動載入並改寫匯入表」的 DLL 起疑，正式發行建議由官方做程式碼簽章。
