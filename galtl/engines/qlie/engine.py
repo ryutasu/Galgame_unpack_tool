@@ -21,8 +21,9 @@ options：
     charmap   借字表 {缺字: 借用 CP932 字}；預設 "auto"：inject 時有缺字就自動產生（存 work/charmap.json），
               repack 把實際用到的表輸出成 out/galtl_charmap.json（做借字字型用）
     allow_patched  允許解包本工具輸出的漢化後封包（collab.from_game 從漢化版抽譯文時用）；預設拒絕
-    font_name 遊戲用的字型名（例如 galtl.tools.fontgen 產生的借字字型）：repack 會一併重建
-              含 misc\\ConfigDefault.txt 的封包，把 FontName0〜7 改成它
+    font_name 遊戲用的字型名（例如 galtl.tools.fontgen 產生的借字字型；請用英數，見 docs/locale-qlie.md）：
+              repack 會一併重建含 misc\\ConfigDefault.txt 的封包，把 FontName0〜7 改成它，
+              並把 system\\font\\fontdata.dat 的候選清單 system_fix（只收等寬字型）放寬成 system
 """
 from __future__ import annotations
 
@@ -342,9 +343,8 @@ class QlieEngine(Engine):
             if new.is_file() and new.read_bytes() != (work_dir / "orig" / path).read_bytes():
                 changed.setdefault(pack_name, {})[name] = new.read_bytes()
         font = self.options.get("font_name")
-        conf = self._font_config(game_dir, state, font) if font else None
-        if conf:
-            changed.setdefault(conf[0], {})[conf[1]] = conf[2]
+        for pack_name, name, body in self._font_files(game_dir, state, font) if font else ():
+            changed.setdefault(pack_name, {})[name] = body
         if not changed:
             raise ValueError("沒有任何改動的腳本，先 inject")
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
@@ -356,23 +356,32 @@ class QlieEngine(Engine):
             qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)
         self.report("封包完成", 1.0)
 
-    def _font_config(self, game_dir: Path, state: dict, font: str) -> tuple[str, str, bytes] | None:
-        """預設設定檔（misc\\ConfigDefault.txt）的 FontName0〜7 全改成 font。
+    def _font_files(self, game_dir: Path, state: dict, font: str) -> list[tuple[str, str, bytes]]:
+        """換遊戲字型要改的檔：(封包, 檔名, 新內容)。
 
-        遊戲重設設定（Misc_Config_Reset，推測含第一次啟動）時讀這個檔；字型名以 CP932 交給 CreateFontIndirectA。
+        - misc\\ConfigDefault.txt 的 FontName0〜7 全改成 font：遊戲重設設定（推測含第一次啟動）時讀它；
+          字型名以 CP932 位元組交給 CreateFontIndirectA，系統卻用自己的 ACP 解讀，所以非英數名在中文 Windows 對不到。
+        - system\\font\\fontdata.dat 的 system_fix → system：引擎列候選字型時 system_fix 只收等寬的
+          SHIFTJIS 字型（exe 0x4940ac 檢查 FIXED_PITCH），以比例字型為底的借字字型會被排除；system 只看 charset。
+        找不到的檔就略過（別的 QLIE 作品可能沒有），verify 會提醒。
         """
         try:
             enc = font.encode("cp932")
         except UnicodeEncodeError:
             raise ValueError(f"字型名「{font}」不是 CP932 能表示的字，遊戲無法指定；請用英數字型名") from None
-        key = next((k for k in state["index"] if k.endswith("configdefault.txt")), None)
-        if key is None:
-            return None  # 別的 QLIE 作品可能沒有；verify 會提醒手動設定字型
-        pack_name, i = state["index"][key]
-        p = self._open(game_dir, pack_name)
-        e = p.entries[i]
-        body, n = re.subn(rb"(?m)^(FontName\d+=)[^\r\n]*", lambda m: m.group(1) + enc, p.read(e))
-        return (pack_name, e.name, body) if n else None
+        edits = [("configdefault.txt", rb"(?m)^(FontName\d+=)[^\r\n]*", lambda m: m.group(1) + enc),
+                 ("fontdata.dat", rb"(?mi)^(Font\[\d+\]\.List\[\d+\]=)system_fix\b", lambda m: m.group(1) + b"system")]
+        out = []
+        for suffix, pat, repl in edits:
+            key = next((k for k in state["index"] if k.lower().endswith(suffix)), None)
+            if key is None:
+                continue
+            pack_name, i = state["index"][key]
+            e = self._open(game_dir, pack_name).entries[i]
+            body, n = re.subn(pat, repl, self._open(game_dir, pack_name).read(e))
+            if n:
+                out.append((pack_name, e.name, body))
+        return out
 
     def verify(self, work_dir):
         """不改譯文時：腳本回寫與原檔一致；含腳本的封包原樣重建逐位元組一致；改過的腳本加密後讀得回來。"""
@@ -382,8 +391,11 @@ class QlieEngine(Engine):
         game_dir = Path(state["game_dir"])
         problems = []
         font = self.options.get("font_name")
-        if font and not self._font_config(game_dir, state, font):
+        if font and not any(n.lower().endswith("configdefault.txt") for _, n, _ in self._font_files(game_dir, state, font)):
             problems.append(f"找不到含 FontName 的 ConfigDefault.txt：字型「{font}」沒有自動設定，請在遊戲設定裡手動選")
+        if font and not font.isascii():
+            problems.append(f"字型名「{font}」含非英數字：遊戲用系統語系解讀字型名，在中文等非日文 Windows 上會對不到這個字型、"
+                            "改用別的字型。建議重新產生借字字型並取英數名（例如 GalTL Gothic）")
         sha = {p["name"]: p["sha1"] for p in state["packs"]}
         for name in state["scripts"]:
             raw = (work_dir / "orig" / name.replace("\\", "/")).read_bytes()

@@ -1436,8 +1436,8 @@ class MainWindow(QMainWindow):
                     return None
         if family is None:
             family, ok = QInputDialog.getText(
-                self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名）：",
-                text=p.options.get(FONT_KEY) or "GalTL 漢化字型")
+                self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名，請只用英數字）：",
+                text=p.options.get(FONT_KEY) or "GalTL Gothic")  # 只用英數：非日文 Windows 才對得到字型名
             if not ok or not family.strip():
                 return None
         family = family.strip()

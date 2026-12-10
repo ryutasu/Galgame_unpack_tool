@@ -93,11 +93,16 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
 
 1. 借字表：options `charmap` 預設 `"auto"`，`inject` 發現 CP932 沒有的字就自動產生
    `{原字: 借用 CP932 字}`（同 BGI）；也可自己給字典（給 `{}` 等於關閉，缺字的句子保留原文並由 `verify` 列出）。
-2. 指定字型名：專案 options 加 `"font_name": "GalTL Gothic"`（**只能用 CP932 字，建議英數**，
-   遊戲以 ANSI 把字型名交給 Windows）。
-3. `repack`：除了含劇本的封包，還會重建含 `misc\ConfigDefault.txt` 的封包（本作為 `data7.pack`），
-   把 `FontName0`〜`FontName7` 改成上面的名字（找不到這個檔就略過，由 `verify` 提醒手動設定）；另輸出 `galtl_charmap.json`。成品：
+2. 指定字型名：專案 options 加 `"font_name": "GalTL Gothic"`，**請只用英數**。遊戲把字型名的 CP932 位元組交給 Windows，
+   Windows 卻用系統自己的語系解讀，中文名在中文 Windows 上會對不到字型；`verify` 遇到非英數名會警告（分析見 `docs/locale-qlie.md`）。
+3. `repack`：除了含劇本的封包，還會重建：
+   - 含 `misc\ConfigDefault.txt` 的封包（本作為 `data7.pack`），把 `FontName0`〜`FontName7` 改成上面的名字
+     （找不到這個檔就略過，由 `verify` 提醒手動設定）；
+   - 含 `system\font\fontdata.dat` 的封包（本作為 `data0.pack`），把候選清單 `system_fix` 改成 `system`：
+     引擎列字型時 `system_fix` 只收等寬字型，以 Noto Sans CJK 為底的借字字型是比例字型，會被排除。
+   另輸出 `galtl_charmap.json`。成品：
    ```
+   out/GameData/data0.pack         字型候選清單
    out/GameData/data5.pack         劇本
    out/GameData/data7.pack         預設設定（字型名）
    out/galtl_charmap.json          借字表
@@ -122,8 +127,7 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
    - 遊戲只在重設設定時讀 `ConfigDefault.txt`。**已經玩過、存過設定的**玩家，要在遊戲設定畫面
      把字型改成「GalTL Gothic」，或回復預設設定（待實機確認選單位置）。
 
-> 待實機確認：字型名改了之後 `fontdata.dat` 的 `system_fix` 是否就用 `FontName*` 指定的字型；
-> 字型名不是等寬字型時排版是否正常。
+> 待實機確認：比例字型的排版是否正常（引擎逐字量寬，推定沒問題）。
 
 ### 方案 B（點陣字型 `.of`）評估結論：暫不採用
 
