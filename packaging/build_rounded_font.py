@@ -148,18 +148,28 @@ def build_face(ttc: Path, index: int, suffix: str) -> bytes:
     return buf.getvalue()
 
 
-def coverage_missing(font: TTFont) -> list[str]:
-    """日文 JIS X 0208、繁中 Big5、簡中 GB2312 的雙位元組字元，回傳缺的字。"""
-    cmap = font.getBestCmap()
+# 上游原本就沒有的字（不是切字造成的）：cp950 的 A1C5 對應 U+02CD（ˍ），Windows 會用字型連結補上
+KNOWN_MISSING = {"\u02cd"}
+
+
+def charset() -> set[str]:
+    """日文 JIS X 0208（euc_jp）、繁中 Big5（Windows cp950）、簡中 GB2312 的全部雙位元組字元（不含造字區）。"""
     need = set()
-    for codec, lo in (("euc_jp", 0xA1), ("big5", 0x40), ("gb2312", 0xA1)):
+    for codec, lo in (("euc_jp", 0xA1), ("cp950", 0x40), ("gb2312", 0xA1)):
         for a in range(0x81, 0xFF):
             for b in range(lo, 0xFF):
                 try:
-                    need.add(bytes((a, b)).decode(codec))
+                    c = bytes((a, b)).decode(codec)
                 except UnicodeDecodeError:
-                    pass
-    return sorted(c for c in need if len(c) == 1 and ord(c) not in cmap and not 0xE000 <= ord(c) <= 0xF8FF)
+                    continue
+                if len(c) == 1 and not 0xE000 <= ord(c) <= 0xF8FF:
+                    need.add(c)
+    return need
+
+
+def coverage_missing(font: TTFont) -> list[str]:
+    cmap = font.getBestCmap()
+    return sorted(c for c in charset() - KNOWN_MISSING if ord(c) not in cmap)
 
 
 def sort_pairs(font: TTFont) -> None:

@@ -227,9 +227,35 @@ static void ensure_fonts(void)
 }
 
 /* 依 [fonts] 把字型名稱換掉；"*" 是預設。有換回傳 TRUE。 */
+static int CALLBACK font_found(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM found)
+{
+    (void)lf; (void)tm; (void)type;
+    *(BOOL *)found = TRUE;
+    return 0;
+}
+
+/* 這台電腦（含私有載入的字型）有沒有這個字型家族；只記最近一次的結果，遊戲通常反覆建同一個字型 */
+static BOOL font_installed(const WCHAR *face)
+{
+    static WCHAR last[LF_FACESIZE];
+    static BOOL last_found;
+    LOGFONTW lf = {0};
+    HDC dc;
+    if (last[0] && !lstrcmpiW(last, face)) return last_found;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    last_found = FALSE;
+    dc = GetDC(NULL);
+    EnumFontFamiliesExW(dc, &lf, font_found, (LPARAM)&last_found, 0);
+    ReleaseDC(NULL, dc);
+    lstrcpynW(last, face, LF_FACESIZE);
+    return last_found;
+}
+
+/* [fonts] 的鍵：字型名＝指定替換、*＝其餘全部替換、?＝原字型這台電腦沒有時才替換 */
 static BOOL map_font(WCHAR *face)
 {
-    const WCHAR *e, *star = NULL;
+    const WCHAR *e, *star = NULL, *missing = NULL;
     if (!g_fontmap) return FALSE;
     for (e = g_fontmap; *e; e += lstrlenW(e) + 1) {
         const WCHAR *eq = e;
@@ -238,12 +264,14 @@ static BOOL map_font(WCHAR *face)
         if (!*eq) continue;
         klen = (int)(eq - e);
         if (klen == 1 && e[0] == L'*') { star = eq + 1; continue; }
+        if (klen == 1 && e[0] == L'?') { missing = eq + 1; continue; }
         if (klen == lstrlenW(face) && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, e, klen, face, klen) == CSTR_EQUAL) {
             lstrcpynW(face, eq + 1, LF_FACESIZE);
             return TRUE;
         }
     }
     if (star) { lstrcpynW(face, star, LF_FACESIZE); return TRUE; }
+    if (missing && face[0] && !font_installed(face)) { lstrcpynW(face, missing, LF_FACESIZE); return TRUE; }
     return FALSE;
 }
 

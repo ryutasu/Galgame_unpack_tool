@@ -3,7 +3,7 @@
     python font_check.py <字型資料夾>
 
 每個 GalTLRounded-*.otf：私有載入後 GDI 認得家族名、字重是 500、
-JIS X 0208 / Big5 / GB2312 全部有字（GetGlyphIndicesW 不回 0xFFFF），
+JIS X 0208 / Big5（cp950）/ GB2312 全部有字（GetGlyphIndicesW 不回 0xFFFF；上游原本就缺的 KNOWN_MISSING 除外），
 而且 GDI 實際畫出的筆畫比 Noto Sans CJK Regular（400）粗：
 可變字型版在 GDI 只會畫 ExtraLight（200），用墨量比較就分得出來。
 """
@@ -13,7 +13,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "packaging"))
-from build_rounded_font import FAMILY, FACES  # noqa: E402
+from build_rounded_font import FACES, FAMILY, KNOWN_MISSING, charset  # noqa: E402
 
 gdi, user = ctypes.windll.gdi32, ctypes.windll.user32
 FR_PRIVATE, GGI_MARK_NONEXISTING_GLYPHS = 0x10, 1
@@ -33,17 +33,7 @@ class TEXTMETRICW(ctypes.Structure):
 
 
 def charset_text() -> str:
-    need = set()
-    for codec, lo in (("euc_jp", 0xA1), ("big5", 0x40), ("gb2312", 0xA1)):
-        for a in range(0x81, 0xFF):
-            for b in range(lo, 0xFF):
-                try:
-                    c = bytes((a, b)).decode(codec)
-                except UnicodeDecodeError:
-                    continue
-                if len(c) == 1 and not 0xE000 <= ord(c) <= 0xF8FF:
-                    need.add(c)
-    return "".join(sorted(need))
+    return "".join(sorted(charset() - KNOWN_MISSING))
 
 
 def ink(dc, face: str) -> int:

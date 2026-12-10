@@ -66,7 +66,10 @@ font_quality=-1       ; 強制平滑方式（3 不平滑、4 灰階、5 ClearTyp
 *=Noto Sans CJK TC              ; 其他所有字型（可省略）
 
 [fonts.zh-Hans]                 ; 有這個語言的區段時優先使用（各語言用各自的字型）
-*=Noto Sans CJK SC
+*=GalTL Rounded SC
+
+[fonts.ja]
+?=GalTL Rounded J               ; 原本要求的字型這台電腦沒有時才換（日文版盡量比照原版）
 
 [save]
 dirs=UserData         ; 存檔資料夾（逗號分隔）。有語言時讀寫都轉到 UserData\<語言>\，各語言存檔互不覆蓋
@@ -81,9 +84,19 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 ## 工具端整合
 
 Windows 版的「輸出完整遊戲」對支援的引擎（目前 BGI）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
-免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建 Noto Sans CJK）。
-字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 Noto Sans CJK TC/SC），專案 `font/` 裡的字型檔
+免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建圓體 GalTL Rounded）。
+字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
+MS Gothic 屬於 Windows 的「日文補充字型」，只有加了日文語言的 Windows 才有，繁中、簡中 Windows 預設沒有，
+所以有就照用原版字型，沒有才換 GalTL Rounded J。專案 `font/` 裡的字型檔
 （借字字型或自備字型）會放到 `lang/<語言>/fonts/` 私有載入，玩家不必安裝。實作在 `galtl/tools/compat.py`。
+
+## 預設圓體 GalTL Rounded
+
+`packaging/build_rounded_font.py` 在建置時下載 Resource Han Rounded 1.910（Cyano Hao，SIL OFL 1.1，固定雜湊），
+把 wght=500（Medium）、ROND=100 算進字形，存成一般 CFF 字型 `GalTLRounded-J/TC/SC.otf`。
+上游只有可變字型，而 GDI 只畫可變字型的預設粗細（ExtraLight），所以要先切成固定粗細。
+這是 OFL 的衍生版：改用自己的名稱（不用保留名 "Source"）、保留原著作權聲明，授權檔 `OFL-ResourceHanRounded.txt` 一起附上。
+CI 用 `compat/test/font_check.py` 以 GDI 確認家族名、字重 500、JIS X 0208 / Big5 / GB2312 全部有字、筆畫比 Noto Regular 粗。
 
 ## 建置與測試
 
