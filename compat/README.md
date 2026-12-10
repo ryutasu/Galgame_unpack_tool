@@ -53,6 +53,7 @@
 codepage=932          ; 遊戲原本假設的編碼
 lcid=1041             ; 回報的語系（0x0411 日文）
 lang=zh-Hant          ; 沒經過啟動檔時的預設語言；留空 = 不轉向
+skip=                 ; 不接管的函式，逗號分隔。QLIE 建議 skip=GetACP,GetThreadLocale
 log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、轉向、字型載入紀錄）
 
 [fonts]

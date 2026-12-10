@@ -761,7 +761,7 @@ static struct hook *find_hook(const char *name)
 {
     unsigned i;
     for (i = 0; i < NHOOKS; i++)
-        if (!lstrcmpA(HOOKS[i].name, name)) return &HOOKS[i];
+        if (HOOKS[i].hook && !lstrcmpA(HOOKS[i].name, name)) return &HOOKS[i];
     return NULL;
 }
 
@@ -771,7 +771,7 @@ static FARPROC WINAPI h_GetProcAddress(HMODULE m, LPCSTR name)
     unsigned i;
     if (!p || !HIWORD(name)) return p;
     for (i = 0; i < NHOOKS; i++)  /* 只換掉真的系統函式，同名的遊戲自家函式不動 */
-        if (HOOKS[i].real == (void *)p && !lstrcmpA(HOOKS[i].name, name)) return (FARPROC)HOOKS[i].hook;
+        if (HOOKS[i].hook && HOOKS[i].real == (void *)p && !lstrcmpA(HOOKS[i].name, name)) return (FARPROC)HOOKS[i].hook;
     return p;
 }
 
@@ -808,7 +808,7 @@ static int patch_module(HMODULE m)
             } else {    /* 舊 Borland/Delphi 程式只有位址表：依已解析的位址比對 */
                 unsigned i;
                 for (i = 0; i < NHOOKS && !h; i++)
-                    if (HOOKS[i].real && (void *)ft->u1.Function == HOOKS[i].real) h = &HOOKS[i];
+                    if (HOOKS[i].hook && HOOKS[i].real && (void *)ft->u1.Function == HOOKS[i].real) h = &HOOKS[i];
             }
             if (h) { put((void **)&ft->u1.Function, h->hook); count++; }
         }
@@ -821,6 +821,23 @@ static int patch_module(HMODULE m)
     return count;
 }
 
+/* [locale] skip=GetACP,GetThreadLocale：依引擎關掉不該接管的函式（例如 QLIE 的 Delphi RTL 依 ACP 切字） */
+static void disable_hooks(void)
+{
+    WCHAR list[1024], *p, *q;
+    char name[64];
+    unsigned i;
+    GetPrivateProfileStringW(L"locale", L"skip", L"", list, 1024, g_ini);
+    for (p = list; *p; p = q) {
+        for (q = p; *q && *q != L','; q++) {}
+        if (*q) *q++ = 0;
+        while (*p == L' ') p++;
+        WideCharToMultiByte(CP_ACP, 0, p, -1, name, sizeof name, NULL, NULL);
+        for (i = 0; i < NHOOKS; i++)
+            if (!lstrcmpiA(HOOKS[i].name, name)) { HOOKS[i].hook = NULL; logw(L"skip %s", p); }
+    }
+}
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 {
     unsigned i;
@@ -831,6 +848,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     for (i = 0; i < NHOOKS; i++)
         HOOKS[i].real = (void *)GetProcAddress(GetModuleHandleA(HOOKS[i].dll), HOOKS[i].name);
     load_config();
+    disable_hooks();
     patch_module(GetModuleHandleW(NULL));
     return TRUE;
 }

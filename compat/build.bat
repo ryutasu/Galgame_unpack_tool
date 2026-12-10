@@ -18,3 +18,4 @@ cl %CF% test\ansi_test.c /Fobuild\ /Fe:build\ansi_test.exe /link user32.lib gdi3
 dumpbin /nologo /dependents build\winmm.dll
 dumpbin /nologo /dependents build\winmm.dll | findstr /i "vcruntime msvcp ucrtbase api-ms-win-crt" && (echo unexpected CRT dependency & exit /b 1)
 echo build ok
+exit /b 0
