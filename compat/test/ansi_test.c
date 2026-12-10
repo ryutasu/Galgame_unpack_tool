@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdio.h>
+#include <winver.h>
 #include <string.h>
 
 #define SJIS_TEST "\x83\x65\x83\x58\x83\x67"                       /* テスト */
@@ -36,7 +37,7 @@ static int read_file_a(const char *name, char *out, int cap)
     return (int)got;
 }
 
-/* 用目前選入的字型把一段文字畫進 64x64 圖，回傳像素指標。wide：0=TextOutA、1=ExtTextOutW、2=TextOutW */
+/* 用目前選入的字型把一段文字畫進 64x64 圖，回傳像素指標。wide：0=TextOutA、1=ExtTextOutW、2=TextOutW、3=ExtTextOutA */
 static void *render(HDC dc, HBITMAP *bmp, int wide, const void *s, int n)
 {
     BITMAPINFO bi;
@@ -50,7 +51,8 @@ static void *render(HDC dc, HBITMAP *bmp, int wide, const void *s, int n)
     *bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     SelectObject(dc, *bmp);
     PatBlt(dc, 0, 0, 64, 64, WHITENESS);
-    if (wide == 2) TextOutW(dc, 4, 4, (LPCWSTR)s, n);
+    if (wide == 3) ExtTextOutA(dc, 4, 4, 0, NULL, (LPCSTR)s, n, NULL);
+    else if (wide == 2) TextOutW(dc, 4, 4, (LPCWSTR)s, n);
     else if (wide) ExtTextOutW(dc, 4, 4, 0, NULL, (LPCWSTR)s, n, NULL);  /* 沒被接管：當參考答案 */
     else TextOutA(dc, 4, 4, (LPCSTR)s, n);
     GdiFlush();
@@ -65,7 +67,62 @@ static int CALLBACK on_font(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD typ
     return 1;
 }
 
-int main(void)
+/* QLIE 模式（run_test.py --qlie）：元件以 version.dll 載入，ini 關掉碼頁與語系接管、路徑照系統 ACP。
+ * Delphi RTL 依 ACP 切路徑，所以 GetACP 要維持系統值，路徑要用 ACP 解讀；字型與畫字仍照 932。 */
+static int qlie_main(void)
+{
+    char buf[MAX_PATH * 2];
+    WCHAR wbuf[64];
+    HANDLE h;
+    HDC dc;
+    HFONT font;
+    HBITMAP b1, b2;
+    void *p1, *p2;
+    DWORD dummy;
+    check(GetFileVersionInfoSizeA("kernel32.dll", &dummy) > 0, "version.dll forwarding (GetFileVersionInfoSizeA)");
+    check(GetACP() != 932, "GetACP left to the system (skip=)");
+    check(PRIMARYLANGID(GetUserDefaultLangID()) != LANG_JAPANESE, "GetUserDefaultLangID left to the system");
+    GetModuleFileNameA(NULL, buf, sizeof buf);
+    h = CreateFileA(buf, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE, "GetModuleFileNameA path reopens (ACP or 8.3)");
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    check(read_file_a("caf\xe9.txt", buf, sizeof buf) > 0 && !strcmp(buf, "acp"), "path_codepage=0 reads ACP file name");
+    check(read_file_a("GameData\\data5.pack", buf, sizeof buf) > 0 && !strcmp(buf, "zh"),
+          "redirect GameData\\data5.pack to lang\\zh-Hant");
+    check(read_file_a("GameData\\data0.pack", buf, sizeof buf) > 0 && !strcmp(buf, "ja"), "original pack when lang has none");
+    CreateDirectoryA("SaveData", NULL);
+    h = CreateFileA("SaveData\\s001.dat", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    check(GetFileAttributesW(L"SaveData\\zh-Hant\\s001.dat") != INVALID_FILE_ATTRIBUTES, "save written to SaveData\\zh-Hant");
+
+    /* 引擎畫字：SHIFTJIS_CHARSET、日文字型名，逐字 ExtTextOutA */
+    dc = CreateCompatibleDC(NULL);
+    {
+        LOGFONTA lf;
+        ZeroMemory(&lf, sizeof lf);
+        lf.lfHeight = 48;
+        lf.lfCharSet = SHIFTJIS_CHARSET;
+        lf.lfQuality = NONANTIALIASED_QUALITY;
+        lstrcpyA(lf.lfFaceName, SJIS_GOTHIC);
+        font = CreateFontIndirectA(&lf);
+    }
+    SelectObject(dc, font);
+    GetTextFaceW(dc, 64, wbuf);
+    check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "CreateFontIndirectA SJIS face mapped");
+    p1 = render(dc, &b1, 3, SJIS_BORROWED, 2);
+    p2 = render(dc, &b2, 1, W_REAL, 1);
+    check(!memcmp(p1, p2, 64 * 64 * 4), "ExtTextOutA borrowed char draws real char");
+    {
+        SIZE a, w;
+        GetTextExtentPoint32A(dc, SJIS_BORROWED, 2, &a);
+        GetTextExtentPoint32W(dc, W_REAL, 1, &w);
+        check(a.cx == w.cx && a.cx > 0, "GetTextExtentPoint32A measures the real char");
+    }
+    printf("%d failure(s)\n", failures);
+    return failures;
+}
+
+int main(int argc, char **argv)
 {
     char buf[MAX_PATH * 2];
     WCHAR wbuf[64];
@@ -78,6 +135,7 @@ int main(void)
     void *p1, *p2, *p3;
     int found;
 
+    if (argc > 1 && !strcmp(argv[1], "qlie")) return qlie_main();
 #ifdef LOCAL_INJECT  /* 本機用 mingw/wine 驗證時沒有代理轉送，改成直接載入 */
     LoadLibraryA("galtl_locale.dll");
 #endif

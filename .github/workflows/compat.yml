@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [compat/**, packaging/build_rounded_font.py, .github/workflows/compat.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml]
   pull_request:
-    paths: [compat/**, packaging/build_rounded_font.py, .github/workflows/compat.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml]
 
 jobs:
   build:
@@ -21,7 +21,7 @@ jobs:
         run: compat\build.bat
       - name: 下載測試字型（Noto Sans CJK，固定雜湊）
         run: python packaging/fetch_font.py
-      - name: 圓體快取（建一次約 10 分鐘，腳本沒改就沿用）
+      - name: 圓體快取（建一次約 30 分鐘，腳本沒改就沿用）
         id: rounded
         uses: actions/cache@v4
         with:
@@ -39,6 +39,10 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/winmm.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc
+      - name: ANSI 測試・QLIE 模式（version.dll 代理、不接管碼頁、路徑照 ACP）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --qlie
       - name: 組出放課後 1 試用包
         run: python compat/make_bundle.py compat/build galtl/tools/fonts compat/build/bundle
       - uses: actions/upload-artifact@v4

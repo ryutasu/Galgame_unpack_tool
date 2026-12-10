@@ -18,7 +18,7 @@ rc /nologo /fo build\launcher.res src\launcher.rc || exit /b 1
 cl %CF% /LD src\galtl_locale.c build\proxy_winmm.c /Fobuild\ /Fe:build\winmm.dll /link %LF% build\galtl_locale.res user32.lib gdi32.lib || exit /b 1
 cl %CF% /LD src\galtl_locale.c build\proxy_version.c /Fobuild\ /Fe:build\version.dll /link %LF% build\galtl_locale.res user32.lib gdi32.lib || exit /b 1
 cl %CF% src\launcher.c /Fobuild\ /Fe:build\galtl_launcher.exe /link %LF% build\launcher.res /SUBSYSTEM:WINDOWS user32.lib || exit /b 1
-cl %CF% test\ansi_test.c /Fobuild\ /Fe:build\ansi_test.exe /link user32.lib gdi32.lib winmm.lib || exit /b 1
+cl %CF% test\ansi_test.c /Fobuild\ /Fe:build\ansi_test.exe /link user32.lib gdi32.lib winmm.lib version.lib || exit /b 1
 dumpbin /nologo /dependents build\winmm.dll
 dumpbin /nologo /dependents build\winmm.dll | findstr /i "vcruntime msvcp ucrtbase api-ms-win-crt" && (echo unexpected CRT dependency & exit /b 1)
 rem 確認沒有嵌入 PDB 路徑（/Brepro 自己的 REPRO 除錯項目不含路徑）

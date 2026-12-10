@@ -8,7 +8,7 @@
     GalTL Rounded J / GalTL Rounded TC / GalTL Rounded SC
 
 需要 fonttools、cffsubr（重新產生子程式，檔案從約 40MB 降到約 21MB），解 7z 用 py7zr 或系統的 7z。
-三個字型平行建置，約 10 分鐘、每個行程約 1.5GB 記憶體。輸出到 galtl/tools/fonts/。
+三個字型平行建置，約 30 分鐘、每個行程約 1.5GB 記憶體。輸出到 galtl/tools/fonts/。
 
     python packaging/build_rounded_font.py
 """

@@ -175,7 +175,17 @@ def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> by
 class QlieEngine(Engine):
     name = "qlie"
     title = "QLIE（FilePackVer3.0 .pack）"
-    out_extras = ("galtl_charmap.json",)  # 借字表只給工具還原用，不放進遊戲
+    # 借字表 galtl_charmap.json 隨成品放：免轉區元件靠它把借用字畫回原字，合併時也用來還原
+    # 免轉區（docs/locale-qlie.md）：exe 靜態匯入 version.dll。Delphi RTL 依系統 ACP 切路徑，
+    # 所以不接管碼頁與語系、路徑照 ACP 解讀（path_codepage=0）；字型名與畫字仍照 932。
+    compat_proxy = "version.dll"
+    compat_ini = {
+        "locale": {"path_codepage": "0",
+                   "skip": "GetACP,GetOEMCP,GetCPInfo,IsDBCSLeadByte,MultiByteToWideChar,WideCharToMultiByte,"
+                           "GetSystemDefaultLangID,GetUserDefaultLangID,GetSystemDefaultLCID,GetUserDefaultLCID,"
+                           "GetThreadLocale,GetLocaleInfoA,CharNextA"},
+        "save": {"dirs": "SaveData"},
+    }
 
     @classmethod
     def detect(cls, game_dir):
