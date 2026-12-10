@@ -2,7 +2,7 @@
 
 成品配置（一份多語言）：
     原版檔案（不覆蓋）、<代理名>.dll、galtl_locale.ini、<exe>_JP/_CHT/_CHS.exe 啟動檔、
-    fonts/（內建 Noto Sans CJK）、lang/<語言>/（這個專案的成品與 font/ 裡的字型）
+    fonts/（內建圓體 GalTL Rounded，見 packaging/build_rounded_font.py）、lang/<語言>/（這個專案的成品與 font/ 裡的字型）
 不同語言的專案依序輸出到同一個資料夾，就得到一份多語言版；ini 會合併，不覆蓋其他語言。
 單一語言版：ini 的 lang 寫死、不放啟動檔，雙擊原版 exe 就是該語言。
 
@@ -27,6 +27,8 @@ LAUNCHER = "galtl_launcher.exe"
 INI = "galtl_locale.ini"
 SUFFIX = {"ja": "JP", "zh-Hant": "CHT", "zh-Hans": "CHS"}
 NOTO = {"ja": "Noto Sans CJK JP", "zh-Hant": "Noto Sans CJK TC", "zh-Hans": "Noto Sans CJK SC"}
+ROUNDED = {"ja": "J", "zh-Hant": "TC", "zh-Hans": "SC"}  # 預設圓體 GalTL Rounded <字尾>
+ROUNDED_LICENSE = "OFL-ResourceHanRounded.txt"
 FONT_EXT = {".ttf", ".otf", ".ttc"}
 _NOT_GAME = re.compile(r"uninst|bhvc|setup|config|launcher|_(JP|CHT|CHS)$", re.I)
 
@@ -66,14 +68,29 @@ def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -
         for code in ("ja", lang):
             out[f"{exe.stem}_{SUFFIX.get(code, code)}.exe"] = bins / LAUNCHER
     base = fontgen.BASE_DIR
-    if (base / fontgen.BASE_FONT).is_file():  # 日文與沒指定字型的語言都用它；玩家不必安裝
-        out[f"fonts/{fontgen.BASE_FONT}"] = base / fontgen.BASE_FONT
-        out[f"fonts/{fontgen.BASE_LICENSE}"] = base / fontgen.BASE_LICENSE
+    for code in ("ja", lang) if mode == "multi" else (lang,):  # 預設字型私有載入，玩家不必安裝
+        f = _rounded(code)
+        if f:
+            out[f"fonts/{f.name}"] = f
+            out[f"fonts/{ROUNDED_LICENSE}"] = base / ROUNDED_LICENSE
+        elif (base / fontgen.BASE_FONT).is_file():  # 從原始碼執行、沒建圓體時退回 Noto
+            out[f"fonts/{fontgen.BASE_FONT}"] = base / fontgen.BASE_FONT
+            out[f"fonts/{fontgen.BASE_LICENSE}"] = base / fontgen.BASE_LICENSE
     if font_dir and font_dir.is_dir():  # 專案 font/ 的字型（借字字型或自備字型）只給這個語言私有載入
         for f in sorted(font_dir.rglob("*")):
             if f.is_file() and (f.suffix.lower() in FONT_EXT or f.name.upper().startswith("OFL")):
                 out[f"lang/{lang}/fonts/{f.name}"] = f
     return out
+
+
+def _rounded(code: str) -> Path | None:
+    f = fontgen.BASE_DIR / f"GalTLRounded-{ROUNDED.get(code, 'TC')}.otf"
+    return f if f.is_file() else None
+
+
+def default_font(code: str) -> str:
+    """沒填「遊戲用字型名稱」時的預設：內建圓體，沒建圓體時 Noto。"""
+    return f"GalTL Rounded {ROUNDED.get(code, 'TC')}" if _rounded(code) else NOTO.get(code, NOTO["zh-Hant"])
 
 
 def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_name: str = "") -> Path:
@@ -85,9 +102,13 @@ def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_nam
         ini.read(path, encoding="utf-16")
     values = {"locale": {"codepage": "932", "lang": lang if mode == "single" else ""},
               "launcher": {"exe": main_exe(game).name},
-              f"fonts.{lang}": {"*": font_name or NOTO.get(lang, NOTO["zh-Hant"])},
-              **({"fonts.ja": {"*": NOTO["ja"]}} if mode == "multi" else {})}
+              # 日文盡量比照原版：原字型（如 MS Gothic）這台電腦有就照用，沒有（繁中、簡中 Windows 預設沒有）才換圓體
+              f"fonts.{lang}": {"*": font_name} if font_name else
+              {"?" if lang == "ja" else "*": default_font(lang)},
+              **({"fonts.ja": {"?": default_font("ja")}} if mode == "multi" and lang != "ja" else {})}
     for sec, kv in [*getattr(engine_cls, "compat_ini", {}).items(), *values.items()]:
+        if sec.startswith("fonts.") and ini.has_section(sec):
+            ini.remove_section(sec)  # 字型整段重寫：舊的 * 留著會蓋過 ?
         if not ini.has_section(sec):
             ini.add_section(sec)
         for k, v in kv.items():

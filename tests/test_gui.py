@@ -645,6 +645,9 @@ def _fake_compat(tmp_path, monkeypatch):
     (bins / compat.LAUNCHER).write_bytes(b"launcher")
     (base / fontgen.BASE_FONT).write_bytes(b"noto")
     (base / fontgen.BASE_LICENSE).write_bytes(b"ofl")
+    for suffix in ("J", "SC"):  # 圓體只建了日文與簡中：繁中要退回 Noto
+        (base / f"GalTLRounded-{suffix}.otf").write_bytes(b"otf")
+    (base / compat.ROUNDED_LICENSE).write_bytes(b"ofl")
     monkeypatch.setattr(compat, "BIN_DIR", bins)
     monkeypatch.setattr(fontgen, "BASE_DIR", base)
     return compat
@@ -679,7 +682,9 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
     assert (dest / "lang/zh-Hant/galtl_charmap.json").is_file()
     assert (dest / "lang/zh-Hant/fonts/GalTL Gothic.ttf").is_file()
     assert not (dest / "漢化字型").exists() and not list(dest.rglob("安裝說明.txt"))
-    assert (dest / "winmm.dll").read_bytes() == b"dll" and (dest / "fonts/NotoSansCJK-Regular.ttc").is_file()
+    assert (dest / "winmm.dll").read_bytes() == b"dll"
+    assert {p.name for p in (dest / "fonts").iterdir()} == {
+        "GalTLRounded-J.otf", "GalTLRounded-SC.otf", "OFL-ResourceHanRounded.txt", "NotoSansCJK-Regular.ttc", "OFL.txt"}
     assert {p.name for p in dest.glob("Houkago_*.exe")} == {"Houkago_JP.exe", "Houkago_CHT.exe", "Houkago_CHS.exe"}
     raw = (dest / "galtl_locale.ini").read_bytes()
     assert raw[:2] == b"\xff\xfe"  # UTF-16LE + BOM：元件用 GetPrivateProfileStringW 讀
@@ -689,7 +694,8 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
     assert ini["locale"]["codepage"] == "932" and ini["locale"]["lang"] == ""
     assert ini["launcher"]["exe"] == "Houkago.exe" and ini["save"]["dirs"] == "UserData"
     assert ini["fonts.zh-Hant"]["*"] == "GalTL Gothic"  # 專案的「遊戲用字型名稱」
-    assert ini["fonts.zh-Hans"]["*"] == "Noto Sans CJK SC" and ini["fonts.ja"]["*"] == "Noto Sans CJK JP"
+    assert ini["fonts.zh-Hans"]["*"] == "GalTL Rounded SC"
+    assert dict(ini["fonts.ja"]) == {"?": "GalTL Rounded J"}  # 日文：系統有原字型就照用
 
     single = tmp_path / "single"
     export_game(game, projects["zh-Hans"], single, compat={"engine": CompatEngine, "lang": "zh-Hans", "mode": "single"})

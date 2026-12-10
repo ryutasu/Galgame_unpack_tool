@@ -156,6 +156,18 @@ int main(void)
         TEXTMETRICW tm;
         check(GetTextMetricsW(dc, &tm) && tm.tmWeight == 700, "font_weight overrides requested weight");
     }
+    {   /* ?=：系統有的字型不換，沒有的才換 */
+        HFONT f2 = CreateFontA(24, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial");
+        HGDIOBJ old = SelectObject(dc, f2);
+        GetTextFaceW(dc, 64, wbuf);
+        check(!lstrcmpW(wbuf, L"Arial"), "?= keeps an installed font");
+        SelectObject(dc, old); DeleteObject(f2);
+        f2 = CreateFontA(24, 0, 0, 0, FW_NORMAL, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "GalTL No Such Font");
+        old = SelectObject(dc, f2);
+        GetTextFaceW(dc, 64, wbuf);
+        check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "?= replaces a missing font");
+        SelectObject(dc, old); DeleteObject(f2);
+    }
 
     /* 借字：遊戲送「亜」的 SJIS，畫出來要是「们」 */
     p1 = render(dc, &b1, 0, SJIS_BORROWED, 2);

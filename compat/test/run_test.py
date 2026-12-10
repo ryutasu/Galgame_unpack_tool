@@ -24,6 +24,7 @@ font_weight=700
 
 [fonts.zh-Hant]
 ＭＳ ゴシック=Noto Sans CJK TC
+?=Noto Sans CJK TC
 
 [save]
 dirs=UserData
