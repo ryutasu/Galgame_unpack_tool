@@ -721,6 +721,31 @@ def test_export_dialog_offers_locale_free(win, qtbot, tmp_path, monkeypatch):
     assert (tmp_path / "rel" / "lang" / lang / "s01.lines").exists() and (tmp_path / "rel" / "winmm.dll").exists()
 
 
+def test_export_locale_free_enables_engine_options(win, qtbot, tmp_path, monkeypatch):
+    """引擎的 compat_options（KiriKiri 的 locale_free）沒開時：詢問後代為開啟，輸出前重新打包。"""
+    from galtl.gui import app
+    compat = _fake_compat(tmp_path, monkeypatch)
+    monkeypatch.setattr(compat, "available", lambda cls: True)
+    monkeypatch.setattr(LinesEngine, "compat_proxy", "winmm.dll", raising=False)
+    monkeypatch.setattr(LinesEngine, "compat_options", {"demo_opt": True}, raising=False)
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[1]) or QMessageBox.Yes)
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)
+    win.pack_act.trigger()
+    qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
+    (win.project.root / "out" / "s01.lines").unlink()  # 重新打包後才會再出現
+    (win.project.root / "out" / "keep.txt").write_text("x")  # 讓「已有成品」的檢查通過
+    (Path(win.project.game_dir) / "game.exe").write_bytes(b"exe")
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (app.COMPAT_MULTI, True))
+    task = win.export_game(tmp_path / "rel")
+    task.wait()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
+    lang = win.project.options.get(LANG_KEY, "zh-Hant")
+    assert "免轉區需要重新打包" in asked and win.project.options["demo_opt"] is True
+    assert (tmp_path / "rel" / "lang" / lang / "s01.lines").exists()
+
+
 def test_compat_binaries_from_zip(tmp_path, monkeypatch):
     import tempfile as _tf
     import zipfile

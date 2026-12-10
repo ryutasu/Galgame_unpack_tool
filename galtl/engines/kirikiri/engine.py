@@ -79,8 +79,9 @@ class KiriKiriEngine(Engine):
     # 免轉區元件：exe 靜態匯入 version.dll。引擎內部字串是 Unicode，所以一律照系統 ACP（codepage=0、不接管碼頁與語系）；
     # UI 字串用 ACP 轉 ANSI 時轉不出的字，由 remember_w2a 記下原本的 Unicode 再改走 W 版；
     # 封包以 CreateFileW 等 W 版開啟（GetProcAddress 動態取得），多語言的 patch.xp3 要 redirect_w 才能依語言轉向。
-    # 文字檔請搭配 locale_free（CP932 腳本轉 UTF-16），否則會被當系統 ACP 讀。
+    # 文字檔要 locale_free（CP932 腳本轉 UTF-16），否則會被當系統 ACP 讀：選免轉區輸出時工具會代為開啟並重新打包。
     compat_proxy = 'version.dll'
+    compat_options = {'locale_free': True}
     compat_ini = {
         'locale': {'codepage': '0', 'path_codepage': '0', 'remember_w2a': '1', 'redirect_w': '1',
                    'skip': 'GetACP,GetOEMCP,GetCPInfo,IsDBCSLeadByte,MultiByteToWideChar,'

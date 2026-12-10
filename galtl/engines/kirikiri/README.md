@@ -99,6 +99,8 @@ KAG 抽取与回写、TLG 预览，成品为 `patch.xp3`。旧的 `decrypt_ks.py
   没有任何译文时也能只出字体 patch，方便先测字体。
 ### 免转区（`options.locale_free`，不靠 Locale Emulator；静态分析结论，待实机确认）
 
+用 Windows 版「输出完整游戏」选免转区时，若成品不是以 `locale_free` 打包，工具会询问后自动开启并重新打包，不必手动设定。
+
 催眠日記的 exe（KiriKiri2，2008）静态导入的多是 ANSI API，但在 NT 系统上会用 `GetProcAddress` 动态取
 `GetGlyphOutlineW`、`TextOutW`、`GetTextExtentPoint32W`、`CreateFileW`、`FindFirstFileW`、`GetFileAttributesW`，
 所以**文字绘制与封包读取走 Unicode**，中文字形不受系统语系影响。仍依系统语系（ANSI）转码的地方：

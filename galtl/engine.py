@@ -47,6 +47,7 @@ class Engine(ABC):
     # compat_ini 是這個引擎的 galtl_locale.ini 預設值 {區段: {鍵: 值}}。見 galtl/tools/compat.py。
     compat_proxy: str = ""
     compat_ini: dict[str, dict[str, str]] = {}
+    compat_options: dict = {}  # 免轉區輸出需要的引擎選項（成品不是這樣打包時，輸出前代為開啟並重新打包）
 
     def __init__(self, options: dict[str, Any] | None = None, progress: Progress | None = None):
         self.options = options or {}
