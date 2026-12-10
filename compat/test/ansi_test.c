@@ -1,0 +1,163 @@
+/* 相容元件的自製 ANSI 測試程式：模仿老遊戲，全部用 A 系列函式與 Shift-JIS 位元組。
+ * 在英文語系（cp1252）Windows 上，旁邊放了 winmm.dll 代理時每項都要過；
+ * 沒放時 GetACP 等項目必定失敗（CI 也會檢查這點，證明是元件在起作用）。
+ * 執行前 run_test.py 會備好 galtl_locale.ini、lang\zh-Hant\、fonts\ 與借字表。
+ * 結束碼 = 失敗項數。
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SJIS_TEST "\x83\x65\x83\x58\x83\x67"                       /* テスト */
+#define SJIS_A "\x82\xa0"                                          /* あ */
+#define SJIS_GOTHIC "\x82\x6c\x82\x72\x20\x83\x53\x83\x56\x83\x62\x83\x4e" /* ＭＳ ゴシック（半形空白） */
+#define SJIS_BORROWED "\x88\x9f"                                   /* 亜：借用字 */
+#define W_REAL L"\x4eec"                                           /* 们：真正的字（CP932 沒有） */
+#define W_BORROWED L"\x4e9c"
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+    if (!ok) failures++;
+}
+
+static int read_file_a(const char *name, char *out, int cap)
+{
+    DWORD got = 0;
+    HANDLE h = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    ReadFile(h, out, cap - 1, &got, NULL);
+    out[got] = 0;
+    CloseHandle(h);
+    return (int)got;
+}
+
+/* 用目前選入的字型把一段文字畫進 64x64 單色圖，回傳像素指標 */
+static void *render(HDC dc, HBITMAP *bmp, int wide, const void *s, int n)
+{
+    BITMAPINFO bi;
+    void *bits;
+    ZeroMemory(&bi, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = 64;
+    bi.bmiHeader.biHeight = -64;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    *bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    SelectObject(dc, *bmp);
+    PatBlt(dc, 0, 0, 64, 64, WHITENESS);
+    if (wide) TextOutW(dc, 4, 4, (LPCWSTR)s, n);
+    else TextOutA(dc, 4, 4, (LPCSTR)s, n);
+    GdiFlush();
+    return bits;
+}
+
+static int enum_found;
+static int CALLBACK on_font(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
+{
+    (void)tm; (void)type; (void)lp;
+    if (!strcmp(lf->lfFaceName, SJIS_GOTHIC)) enum_found = 1;
+    return 1;
+}
+
+int main(void)
+{
+    char buf[MAX_PATH * 2];
+    WCHAR wbuf[64];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    HWND hw;
+    HDC dc;
+    HFONT font;
+    HBITMAP b1, b2, b3;
+    void *p1, *p2, *p3;
+    int found;
+
+#ifdef LOCAL_INJECT  /* 本機用 mingw/wine 驗證時沒有代理轉送，改成直接載入 */
+    LoadLibraryA("galtl_locale.dll");
+#endif
+    check(timeGetTime() != 0, "winmm forwarding (timeGetTime)");
+    check(GetACP() == 932, "GetACP == 932");
+    check(MultiByteToWideChar(CP_ACP, 0, SJIS_A, 2, wbuf, 64) == 1 && wbuf[0] == 0x3042, "MultiByteToWideChar CP_ACP as 932");
+    {
+        UINT(WINAPI * p)(void) = (UINT(WINAPI *)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetACP");
+        check(p && p() == 932, "GetProcAddress returns hook");
+    }
+    check(PRIMARYLANGID(GetUserDefaultLangID()) == LANG_JAPANESE, "GetUserDefaultLangID japanese");
+
+    /* 執行檔路徑本身含日文（CI 放在「ゲーム」資料夾）：取回的 A 路徑要能拿來開檔 */
+    GetModuleFileNameA(NULL, buf, sizeof buf);
+    h = CreateFileA(buf, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE, "GetModuleFileNameA path reopens");
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+
+    /* 日文檔名 */
+    h = CreateFileA(SJIS_TEST ".txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    check(GetFileAttributesW(L"\x30c6\x30b9\x30c8.txt") != INVALID_FILE_ATTRIBUTES, "CreateFileA SJIS name -> real Unicode name");
+    found = 0;
+    h = FindFirstFileA("*.txt", &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do { if (!strcmp(fd.cFileName, SJIS_TEST ".txt")) found = 1; } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    check(found, "FindFirstFileA returns SJIS name");
+
+    /* 語言轉向 */
+    check(read_file_a("data.txt", buf, sizeof buf) > 0 && !strcmp(buf, "zh"), "redirect lang\\zh-Hant\\data.txt");
+    check(read_file_a("base_only.txt", buf, sizeof buf) > 0 && !strcmp(buf, "base"), "no redirect when lang file missing");
+
+    /* 視窗標題 */
+    hw = CreateWindowExA(0, "STATIC", SJIS_TEST, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    wbuf[0] = 0;
+    GetWindowTextW(hw, wbuf, 64);
+    check(!lstrcmpW(wbuf, L"\x30c6\x30b9\x30c8"), "CreateWindowExA SJIS title");
+    SetWindowTextA(hw, SJIS_A);
+    GetWindowTextW(hw, wbuf, 64);
+    check(!lstrcmpW(wbuf, L"\x3042"), "SetWindowTextA SJIS");
+    DestroyWindow(hw);
+
+    /* 字型：日文名稱依 [fonts] 換成隨附字型，字型檔從 fonts\ 私有載入 */
+    enum_found = 0;
+    {
+        LOGFONTA lf;
+        ZeroMemory(&lf, sizeof lf);
+        lf.lfCharSet = SHIFTJIS_CHARSET;
+        lstrcpyA(lf.lfFaceName, SJIS_GOTHIC);
+        dc = CreateCompatibleDC(NULL);
+        EnumFontFamiliesExA(dc, &lf, on_font, 0, 0);
+    }
+    check(enum_found, "EnumFontFamiliesExA finds SJIS face name");
+    font = CreateFontA(48, 0, 0, 0, FW_NORMAL, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, SJIS_GOTHIC);
+    SelectObject(dc, font);
+    GetTextFaceW(dc, 64, wbuf);
+    check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "CreateFontA face mapped to private font");
+
+    /* 借字：遊戲送「亜」的 SJIS，畫出來要是「们」 */
+    p1 = render(dc, &b1, 0, SJIS_BORROWED, 2);
+    p2 = render(dc, &b2, 1, W_REAL, 1);
+    p3 = render(dc, &b3, 1, W_BORROWED, 1);
+    check(!memcmp(p1, p2, 64 * 64 * 4), "TextOutA borrowed char draws real char");
+    check(memcmp(p2, p3, 64 * 64 * 4) != 0, "real and borrowed glyphs differ (test is meaningful)");
+    {
+        SIZE a, w;
+        GetTextExtentPoint32A(dc, SJIS_TEST, 6, &a);
+        GetTextExtentPoint32W(dc, L"\x30c6\x30b9\x30c8", 3, &w);
+        check(a.cx == w.cx && a.cx > 0, "GetTextExtentPoint32A measures SJIS");
+    }
+    {
+        GLYPHMETRICS g1, g2;
+        MAT2 m = {{0, 1}, {0, 0}, {0, 0}, {0, 1}};
+        DWORD n1 = GetGlyphOutlineA(dc, 0x889f, GGO_BITMAP, &g1, 0, NULL, &m);
+        DWORD n2 = GetGlyphOutlineW(dc, 0x4eec, GGO_BITMAP, &g2, 0, NULL, &m);
+        check(n1 != GDI_ERROR && n1 == n2 && g1.gmBlackBoxX == g2.gmBlackBoxX && g1.gmBlackBoxY == g2.gmBlackBoxY,
+              "GetGlyphOutlineA borrowed char -> real glyph");
+    }
+
+    printf("%d failure(s)\n", failures);
+    return failures;
+}

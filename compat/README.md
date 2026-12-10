@@ -1,0 +1,82 @@
+# 免轉區相容元件（galtl_locale）
+
+讓只認日文系統語系的老遊戲，在繁中、簡中、英文等 Windows 上直接執行，不需要 Locale Emulator；
+同時讓同一個遊戲資料夾並存多種語言。原版 exe 與原版封包都不修改。全部是自己用 Windows API 寫的，
+不含任何第三方轉區工具的程式碼。
+
+> 目前是原型：已在 CI（英文語系 Windows）用自製 ANSI 測試程式驗證，**還沒在真實遊戲上跑過**。
+> 第一個目標是 BGI（放課後 1）。
+
+## 原理
+
+1. **代理 DLL 自動載入**：元件取名 `winmm.dll` 放在遊戲資料夾。四款測試遊戲（BGI、QLIE、KiriKiri）都會載入
+   winmm.dll，Windows 會先找到遊戲資料夾裡這一份。它所有的匯出原樣轉送給 `SysWOW64\winmm.dll`
+   （`gen_proxy.py` 依系統 DLL 產生轉送表），所以遊戲的音效計時等功能照常運作。也可以改用 `version.dll`
+   版本（QLIE、KiriKiri 會載入）。
+2. **改寫匯入表（IAT）**：載入時把遊戲 exe（以及之後從遊戲資料夾載入的外掛 DLL）匯入的 A 系列函式換成
+   自己的版本；`GetProcAddress` 動態取得的也會換。
+3. 接管內容：
+
+| 類別 | 函式 | 做法 |
+|---|---|---|
+| 語系查詢 | GetACP、GetOEMCP、GetCPInfo、IsDBCSLeadByte、MultiByteToWideChar、WideCharToMultiByte、Get*DefaultLangID/LCID、GetThreadLocale、GetLocaleInfoA、CharNextA | 一律回報日文（932 / 0x0411） |
+| 檔案 | CreateFileA、FindFirstFileA/FindNextFileA、GetFileAttributesA、CreateDirectoryA、DeleteFileA、Get/SetCurrentDirectoryA、GetModuleFileNameA、GetFullPathNameA、LoadLibrary* | 檔名用 932 轉成 Unicode 再呼叫 W 版；讀檔時套用語言轉向；回傳路徑若含 932 表示不了的字（例如簡體資料夾名）改給 8.3 短路徑 |
+| 字型 | CreateFontA、CreateFontIndirectA、EnumFontFamiliesExA、AddFontResourceA、RemoveFontResourceA | 字型名稱用 932 解讀並依 `[fonts]` 替換；`fonts\` 內的字型以 FR_PRIVATE 載入，玩家不必安裝；列舉時回報原本要求的名稱，遊戲的字型檢查照樣通過 |
+| 畫字 | TextOutA、ExtTextOutA、DrawTextA、GetTextExtentPoint(32)A、GetGlyphOutlineA | 改走 W 版並依借字表把借用字換回真正的字（簡體字不再需要借字字型） |
+| 視窗 | CreateWindowExA、SetWindowTextA、SetDlgItemTextA、MessageBoxA | 標題與訊息用 932 解讀後以 Unicode 設定 |
+
+## 遊戲資料夾配置
+
+```
+遊戲資料夾/
+  Houkago.exe            原版，不改
+  （原版封包）            不改
+  winmm.dll              相容元件
+  galtl_locale.ini       設定（UTF-16LE，含 BOM）
+  Houkago_JP.exe         galtl_launcher.exe 的複本：檔名後綴決定語言
+  Houkago_CHT.exe
+  Houkago_CHS.exe
+  fonts/                 隨附字型與授權文件（私有載入）
+  lang/
+    zh-Hant/             繁中：與原版同名的封包（例如 data01990.arc）、galtl_charmap.json
+    zh-Hans/             簡中
+```
+
+讀檔時，若 `lang\<語言>\<相對路徑>` 存在就改讀它，否則讀原版；寫檔不轉向。
+語言取自環境變數 `GALTL_LANG`（啟動檔會設），沒有就用 ini 的 `lang`。後綴對照：`_JP`→`ja`、`_CHT`→`zh-Hant`、
+`_CHS`→`zh-Hans`，其他後綴原樣當語言資料夾名稱。
+
+## galtl_locale.ini
+
+```ini
+[locale]
+codepage=932          ; 遊戲原本假設的編碼
+lcid=1041             ; 回報的語系（0x0411 日文）
+lang=zh-Hant          ; 沒經過啟動檔時的預設語言；留空 = 不轉向
+log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、轉向、字型載入紀錄）
+
+[fonts]
+ＭＳ ゴシック=Noto Sans CJK TC   ; 遊戲要求的字型 = 實際使用的字型
+*=Noto Sans CJK TC              ; 其他所有字型（可省略）
+
+[launcher]
+exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
+```
+
+借字表 `galtl_charmap.json` 就是 BGI 打包時已經輸出的那一份（`{"真正的字": "借用字"}`），放在 `lang\<語言>\`
+或遊戲資料夾。
+
+## 建置與測試
+
+- Windows：`compat\build.bat`（需要 Visual Studio C++ 工具與 Python），產物在 `compat\build\`。
+- CI：`.github/workflows/compat.yml` 在 GitHub 的 Windows（英文語系）上建置，並用 `test/ansi_test.c`
+  （模仿老遊戲、全用 A 函式與 Shift-JIS 位元組）驗證每一項接管；另跑一次不放元件的對照組，必須失敗。
+  建置產物在該次執行的 Artifacts「galtl-compat-win32」。
+
+## 已知限制（原型）
+
+- 只支援 64 位元 Windows（轉送目標是 SysWOW64）。
+- 存檔還沒有依語言分開。
+- 沒接管：EnumFontsA（KiriKiri 用到）、GetTextMetricsA、CreateProcessA、DT_MODIFYSTRING 回寫、非 BMP 的借字。
+- 寫檔不轉向；萬用字元搜尋只看語言資料夾或原版其中一邊，不合併兩邊的結果。
+- 防毒軟體可能對「自動載入並改寫匯入表」的 DLL 起疑，正式發行建議由官方做程式碼簽章。
