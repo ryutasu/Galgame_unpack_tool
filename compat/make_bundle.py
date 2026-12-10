@@ -15,6 +15,9 @@ log=1
 
 [fonts]
 *=Noto Sans CJK TC
+
+[save]
+dirs=UserData
 """
 
 

@@ -112,6 +112,20 @@ int main(void)
     check(read_file_a("data.txt", buf, sizeof buf) > 0 && !strcmp(buf, "zh"), "redirect lang\\zh-Hant\\data.txt");
     check(read_file_a("base_only.txt", buf, sizeof buf) > 0 && !strcmp(buf, "base"), "no redirect when lang file missing");
 
+    /* 存檔依語言分開：UserData\ 讀寫都轉到 UserData\zh-Hant\ */
+    CreateDirectoryA("UserData", NULL);
+    h = CreateFileA("UserData\\save001.sud", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) { DWORD k; WriteFile(h, "sv", 2, &k, NULL); CloseHandle(h); }
+    check(GetFileAttributesW(L"UserData\\zh-Hant\\save001.sud") != INVALID_FILE_ATTRIBUTES &&
+          GetFileAttributesW(L"UserData\\save001.sud") == INVALID_FILE_ATTRIBUTES, "save written to UserData\\zh-Hant");
+    check(read_file_a("UserData\\save001.sud", buf, sizeof buf) == 2 && !strcmp(buf, "sv"), "save read back through redirect");
+    found = 0;
+    h = FindFirstFileA("UserData\\*.sud", &fd);
+    if (h != INVALID_HANDLE_VALUE) { found = !strcmp(fd.cFileName, "save001.sud"); FindClose(h); }
+    check(found, "FindFirstFileA lists language saves");
+    check(CopyFileA("UserData\\save001.sud", "UserData\\save002.sud", FALSE) &&
+          GetFileAttributesW(L"UserData\\zh-Hant\\save002.sud") != INVALID_FILE_ATTRIBUTES, "CopyFileA within save dir");
+
     /* 視窗標題：看系統內部存的 Unicode 標題（標題列實際顯示的就是它）。
      * GetWindowTextW 對 ANSI 視窗會經過系統語系來回轉換，在 cp1252 上本來就拿不回日文，不能用來驗證。 */
     hw = CreateWindowExA(0, "STATIC", SJIS_TEST, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
