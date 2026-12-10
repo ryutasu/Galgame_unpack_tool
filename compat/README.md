@@ -84,4 +84,6 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 - 只支援 64 位元 Windows（轉送目標是 SysWOW64）。
 - 沒接管：EnumFontsA（KiriKiri 用到）、GetTextMetricsA、CreateProcessA、DT_MODIFYSTRING 回寫、非 BMP 的借字。
 - 寫檔不轉向；萬用字元搜尋只看語言資料夾或原版其中一邊，不合併兩邊的結果。
-- 防毒軟體可能對「自動載入並改寫匯入表」的 DLL 起疑，正式發行建議由官方做程式碼簽章。
+- 防毒軟體可能誤判這個元件。檔案資訊（VERSIONINFO）如實標示為 GalTL 元件，建置可重現、不含 PDB 路徑、未加殼，
+  原始碼就在本資料夾。發行前請送掃；有誤判就向該廠商提交誤判回報
+  （Microsoft：https://www.microsoft.com/en-us/wdsi/filesubmission ，以軟體開發者身分），必要時使用程式碼簽章。
