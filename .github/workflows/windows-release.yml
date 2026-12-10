@@ -18,25 +18,24 @@ jobs:
       - run: pip install ".[gui]" pyinstaller
       - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
         run: python packaging/fetch_font.py
-      - name: 建置免轉區相容元件（MSVC x86），放進 galtl/tools/compat_bin
+      - name: 建置免轉區相容元件（MSVC x86）
         shell: cmd
-        run: |
-          call compat\build.bat || exit /b 1
-          mkdir galtl\tools\compat_bin
-          copy compat\build\winmm.dll galtl\tools\compat_bin\ || exit /b 1
-          copy compat\build\version.dll galtl\tools\compat_bin\ || exit /b 1
-          copy compat\build\galtl_launcher.exe galtl\tools\compat_bin\ || exit /b 1
+        run: call compat\build.bat
       - name: 相容元件 ANSI 測試（放進 Windows 版的就是測過的這一份）
         env:
           PYTHONUTF8: "1"
         run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/winmm.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc
+      - name: 相容元件包成 galtl/tools/compat_bin.zip（PyInstaller 不分析 zip 內的 DLL）
+        run: >
+          python -c "import zipfile;z=zipfile.ZipFile('galtl/tools/compat_bin.zip','w',zipfile.ZIP_DEFLATED);
+          [z.write('compat/build/'+n,n) for n in ('winmm.dll','version.dll','galtl_launcher.exe')];z.close()"
       - name: PyInstaller 打包
         run: >
           pyinstaller --noconfirm --windowed --name GalgameTL
           --collect-submodules galtl --collect-data galtl
           --collect-submodules fontTools
           --add-data "galtl/tools/fonts;galtl/tools/fonts"
-          --add-data "galtl/tools/compat_bin;galtl/tools/compat_bin"
+          --add-data "galtl/tools/compat_bin.zip;galtl/tools"
           packaging/galtl_gui.py
       - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型、內建底字型、免轉區元件）
         shell: pwsh

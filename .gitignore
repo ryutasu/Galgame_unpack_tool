@@ -49,3 +49,4 @@ game_backup/
 # 內建底字型由 packaging/fetch_font.py 下載，不進倉庫
 galtl/tools/fonts/
 galtl/tools/compat_bin/
+galtl/tools/compat_bin.zip

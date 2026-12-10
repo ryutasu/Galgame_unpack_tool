@@ -713,3 +713,18 @@ def test_export_dialog_offers_locale_free(win, qtbot, tmp_path, monkeypatch):
     qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
     lang = win.project.options.get(LANG_KEY, "zh-Hant")
     assert (tmp_path / "rel" / "lang" / lang / "s01.lines").exists() and (tmp_path / "rel" / "winmm.dll").exists()
+
+
+def test_compat_binaries_from_zip(tmp_path, monkeypatch):
+    import tempfile as _tf
+    import zipfile
+    from galtl.tools import compat
+    z = tmp_path / "compat_bin.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("winmm.dll", b"dll")
+        zf.writestr(compat.LAUNCHER, b"launcher")
+    monkeypatch.setattr(compat, "BIN_DIR", tmp_path / "missing")
+    monkeypatch.setattr(compat, "BIN_ZIP", z)
+    monkeypatch.setattr(_tf, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    assert compat.available(CompatEngine) and (compat.bin_dir() / "winmm.dll").read_bytes() == b"dll"

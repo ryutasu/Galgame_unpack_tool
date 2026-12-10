@@ -6,17 +6,23 @@
 不同語言的專案依序輸出到同一個資料夾，就得到一份多語言版；ini 會合併，不覆蓋其他語言。
 單一語言版：ini 的 lang 寫死、不放啟動檔，雙擊原版 exe 就是該語言。
 
-元件二進位只在 Windows 版內附（建置時由 compat\\build.bat 產生到 compat_bin/）。
+元件二進位只在 Windows 版內附：建置時由 compat\\build.bat 產生，包成 compat_bin.zip
+（PyInstaller 會分析資料夾裡的 DLL 相依並把轉送字串當路徑而失敗，所以用 zip 包起來），用到時解到暫存資料夾。
+從原始碼執行時也可以直接放在 compat_bin/。
 """
 from __future__ import annotations
 
 import configparser
+import hashlib
 import re
+import tempfile
+import zipfile
 from pathlib import Path
 
 from . import fontgen
 
 BIN_DIR = Path(__file__).with_name("compat_bin")
+BIN_ZIP = Path(__file__).with_name("compat_bin.zip")
 LAUNCHER = "galtl_launcher.exe"
 INI = "galtl_locale.ini"
 SUFFIX = {"ja": "JP", "zh-Hant": "CHT", "zh-Hans": "CHS"}
@@ -25,10 +31,22 @@ FONT_EXT = {".ttf", ".otf", ".ttc"}
 _NOT_GAME = re.compile(r"uninst|bhvc|setup|config|launcher|_(JP|CHT|CHS)$", re.I)
 
 
+def bin_dir() -> Path:
+    """元件二進位所在資料夾：compat_bin/，或把 compat_bin.zip 解到暫存資料夾（依內容雜湊，解一次）。"""
+    if BIN_DIR.is_dir() or not BIN_ZIP.is_file():
+        return BIN_DIR
+    data = BIN_ZIP.read_bytes()
+    out = Path(tempfile.gettempdir()) / f"galtl_compat_{hashlib.sha256(data).hexdigest()[:12]}"
+    if not (out / LAUNCHER).is_file():
+        with zipfile.ZipFile(BIN_ZIP) as z:
+            z.extractall(out)
+    return out
+
+
 def available(engine_cls) -> bool:
     """這個引擎支援免轉區，而且元件二進位有內附（Windows 版）。"""
     proxy = getattr(engine_cls, "compat_proxy", "")
-    return bool(proxy) and (BIN_DIR / proxy).is_file() and (BIN_DIR / LAUNCHER).is_file()
+    return bool(proxy) and (bin_dir() / proxy).is_file() and (bin_dir() / LAUNCHER).is_file()
 
 
 def main_exe(game: Path) -> Path | None:
@@ -42,10 +60,11 @@ def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -
     exe = main_exe(game)
     if exe is None:
         raise ValueError(f"在 {game} 找不到遊戲主程式（.exe）")
-    out = {engine_cls.compat_proxy: BIN_DIR / engine_cls.compat_proxy}
+    bins = bin_dir()
+    out = {engine_cls.compat_proxy: bins / engine_cls.compat_proxy}
     if mode == "multi":
         for code in ("ja", lang):
-            out[f"{exe.stem}_{SUFFIX.get(code, code)}.exe"] = BIN_DIR / LAUNCHER
+            out[f"{exe.stem}_{SUFFIX.get(code, code)}.exe"] = bins / LAUNCHER
     base = fontgen.BASE_DIR
     if (base / fontgen.BASE_FONT).is_file():  # 日文與沒指定字型的語言都用它；玩家不必安裝
         out[f"fonts/{fontgen.BASE_FONT}"] = base / fontgen.BASE_FONT
