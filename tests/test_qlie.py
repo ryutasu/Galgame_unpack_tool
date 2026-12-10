@@ -92,6 +92,9 @@ SCRIPT = "\r\n".join([
 ]).encode("cp932")
 
 
+FONTDATA = b"//font\r\nshow=ENABLE\r\nFont[0].List[0]=system_fix\r\nFont[1].List[0]=system_fix\r\nFont[1].List[1]=mybmp\r\n"
+
+
 @pytest.fixture
 def game(tmp_path):
     g = tmp_path / "game"
@@ -100,7 +103,8 @@ def game(tmp_path):
     (g / "DLL" / "key.fkey").write_bytes(KEY_FILE)
     (g / "game.exe").write_bytes(b"MZ..IconKeyImage\x0cPicture.Data\x0a\x00\x01\x00\x00\x05TIcon" + GAME_KEY + b"..")
     build_pack(g / "GameData" / "data0.pack", {"pack_keyfile_t.key": PACK_KEY, "senario\\a01.s": SCRIPT,
-                                               "system\\x.dat": b"x" * 37},
+                                               "system\\x.dat": b"x" * 37,
+                                               "system\\font\\fontdata.dat": FONTDATA},
                compress={"senario\\a01.s"})
     px = bytes(RNG.randrange(256) for _ in range(6 * 5 * 4))
     sprite = _dpng(8, 5, [(2, 0, 6, 3, _png(6, 3, px[:72], [4, 1, 3])), (2, 3, 6, 2, _png(6, 2, px[72:], [2, 4]))])
@@ -137,7 +141,7 @@ def test_pack_rebuild_identical(game, tmp_path):
     g, _ = game
     src = g / "GameData" / "data0.pack"
     p = qp.Pack(src, KEY_FILE, GAME_KEY)
-    assert [e.name for e in p.entries] == ["pack_keyfile_t.key", "senario\\a01.s", "system\\x.dat"]
+    assert [e.name for e in p.entries][:3] == ["pack_keyfile_t.key", "senario\\a01.s", "system\\x.dat"]
     assert p.read(p.entries[0]) == PACK_KEY and p.entries[1].key_file == PACK_KEY  # 換成包內金鑰
     assert p.read(p.entries[1]) == SCRIPT and not p.patched
     qp.write_pack(p, {}, tmp_path / "same.pack")
@@ -269,12 +273,19 @@ def test_font_name_rewrites_config(game, tmp_path):
     eng = engine.get("qlie")({"font_name": "GalTL Gothic"})
     eng.unpack(g, work)
     eng.inject(work, eng.extract(work))
-    eng.repack(work, out)  # 沒改腳本、只改字型：只重建含設定檔的封包
-    assert sorted(p.name for p in (out / "GameData").iterdir()) == ["data1.pack"]
+    eng.repack(work, out)  # 沒改腳本、只改字型：只重建含設定檔、字型清單的封包
+    assert sorted(p.name for p in (out / "GameData").iterdir()) == ["data0.pack", "data1.pack"]
     q = qp.Pack(out / "GameData" / "data1.pack", KEY_FILE, GAME_KEY)
     cfg = q.read(next(e for e in q.entries if e.name.endswith("ConfigDefault.txt"))).decode("cp932")
     q.close()
     assert cfg == "//設定\r\nFontName0=GalTL Gothic\r\nFontName1=GalTL Gothic\r\nFontAA0=2\r\n"
+    q = qp.Pack(out / "GameData" / "data0.pack", KEY_FILE, GAME_KEY)
+    fontdata = q.read(next(e for e in q.entries if e.name.endswith("fontdata.dat")))
+    q.close()
+    assert fontdata == FONTDATA.replace(b"=system_fix", b"=system")  # 比例字型也收；點陣字型項目不動
+    assert not any("英數" in p for p in eng.verify(work))
+    eng.options["font_name"] = "漢化字型"  # CP932 有，但中文 Windows 對不到
+    assert any("非英數" in p for p in eng.verify(work))
     eng.options["font_name"] = "这"  # CP932 沒有，遊戲無法指定
     with pytest.raises(ValueError):
         eng.repack(work, out)
