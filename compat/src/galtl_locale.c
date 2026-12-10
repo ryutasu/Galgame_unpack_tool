@@ -1,0 +1,871 @@
+/* galtl_locale: 免轉區相容元件（32 位元）。
+ *
+ * 放在遊戲資料夾、以遊戲本來就會載入的系統 DLL 名稱（winmm.dll 或 version.dll）出現，
+ * 其餘匯出原封不動轉給系統的同名 DLL（見 gen_proxy.py）。載入時改寫遊戲模組的匯入表（IAT），
+ * 接管依賴系統語系的 A 系列函式：
+ *   - 字串與檔名一律用 codepage（預設 932）轉換，不看系統語系；
+ *   - 畫字改走 W 版本，並依 galtl_charmap.json 把借用字換回真正的字（不再需要借字字型）；
+ *   - 字型從 fonts\ 私有載入（FR_PRIVATE），字型名稱可依 [fonts] 對照替換；
+ *   - 讀檔時若 lang\<語言>\<相對路徑> 存在就改讀它（原版封包不動，多語言並存）。
+ * 設定：遊戲資料夾的 galtl_locale.ini（UTF-16LE），語言可被環境變數 GALTL_LANG 覆蓋（啟動檔用）。
+ * 只用 Windows API 自行實作，不含第三方程式碼。
+ */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdarg.h>
+
+#define CFG_NAME L"galtl_locale.ini"
+
+static HMODULE g_self;
+static UINT g_cp = 932;
+static LCID g_lcid = 0x0411;
+static WCHAR g_dir[MAX_PATH];      /* 遊戲資料夾，結尾有 '\' */
+static int g_dirlen;
+static WCHAR g_lang[64];           /* 空字串 = 不轉向 */
+static WCHAR g_ini[MAX_PATH];
+static WCHAR *g_charmap;           /* 65536 項：借用字 -> 真正的字；NULL = 無對照 */
+static WCHAR *g_fontmap;           /* GetPrivateProfileSectionW 的 "原名=新名\0...\0\0" */
+static HANDLE g_log = INVALID_HANDLE_VALUE;
+
+/* ---------- 小工具 ---------- */
+
+static void logw(const WCHAR *fmt, ...)
+{
+    WCHAR buf[1024];
+    char out[3072];
+    DWORD n;
+    va_list ap;
+    if (g_log == INVALID_HANDLE_VALUE) return;
+    va_start(ap, fmt);
+    wvsprintfW(buf, fmt, ap);
+    va_end(ap);
+    lstrcatW(buf, L"\r\n");
+    n = WideCharToMultiByte(CP_UTF8, 0, buf, -1, out, sizeof out, NULL, NULL);
+    if (n) WriteFile(g_log, out, n - 1, &n, NULL);
+}
+
+static void *xalloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), 0, n); }
+static void xfree(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+
+/* codepage 字串轉 UTF-16；n<0 表示以 0 結尾。回傳的字串以 0 結尾，*wn 為字數（不含結尾）。 */
+static WCHAR *a2w(LPCSTR s, int n, int *wn)
+{
+    int len;
+    WCHAR *w;
+    if (!s) return NULL;
+    if (n < 0) n = lstrlenA(s);
+    len = n ? MultiByteToWideChar(g_cp, 0, s, n, NULL, 0) : 0;
+    w = xalloc((len + 1) * sizeof(WCHAR));
+    if (!w) return NULL;
+    if (len) MultiByteToWideChar(g_cp, 0, s, n, w, len);
+    w[len] = 0;
+    if (wn) *wn = len;
+    return w;
+}
+
+/* UTF-16 轉 codepage，寫進 out（容量 cap 位元組，含結尾 0）。換不了的字（例如簡體路徑）回傳 FALSE。 */
+static BOOL w2a(LPCWSTR w, LPSTR out, int cap)
+{
+    BOOL lossy = FALSE;
+    int n = WideCharToMultiByte(g_cp, 0, w, -1, out, cap, NULL, &lossy);
+    if (!n && cap) out[0] = 0;
+    return n && !lossy;
+}
+
+/* 路徑專用：換不了時改用 8.3 短檔名，讓遊戲之後拿這個路徑回來開檔仍然開得到。 */
+static void path_w2a(LPCWSTR w, LPSTR out, int cap)
+{
+    WCHAR s[MAX_PATH];
+    if (w2a(w, out, cap)) return;
+    if (GetShortPathNameW(w, s, MAX_PATH) && w2a(s, out, cap)) return;
+    w2a(w, out, cap);
+}
+
+static void apply_charmap(WCHAR *w, int n)
+{
+    int i;
+    if (!g_charmap || !w) return;
+    for (i = 0; i < n; i++)
+        if (g_charmap[w[i]]) w[i] = g_charmap[w[i]];
+}
+
+/* 畫字用：轉成 UTF-16 並套用借字對照。 */
+static WCHAR *text_w(LPCSTR s, int n, int *wn)
+{
+    WCHAR *w = a2w(s, n, wn);
+    if (w) apply_charmap(w, *wn);
+    return w;
+}
+
+/* ---------- 設定、借字表、字型 ---------- */
+
+static void load_charmap_file(const WCHAR *path)
+{
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD size, got, i;
+    char *buf;
+    WCHAR str[2][8];
+    int which = 0, count = 0;
+    if (f == INVALID_HANDLE_VALUE) return;
+    size = GetFileSize(f, NULL);
+    buf = xalloc(size + 1);
+    if (buf && ReadFile(f, buf, size, &got, NULL)) {
+        buf[got] = 0;
+        if (!g_charmap) g_charmap = xalloc(65536 * sizeof(WCHAR));
+        if (g_charmap) ZeroMemory(g_charmap, 65536 * sizeof(WCHAR));
+        /* galtl_charmap.json 是 {"真正的字": "借用字", ...}：依序取出成對的字串 */
+        for (i = 0; g_charmap && i < got; i++) {
+            DWORD j;
+            if (buf[i] != '"') continue;
+            for (j = i + 1; j < got && buf[j] != '"'; j++) {}
+            if (j >= got) break;
+            str[which][0] = 0;
+            if (j - i - 1 < 8 && j > i + 1) {
+                int k = MultiByteToWideChar(CP_UTF8, 0, buf + i + 1, j - i - 1, str[which], 7);
+                str[which][k] = 0;
+                if (k != 1) str[which][0] = 0;  /* shortcut: 只收 BMP 單字，非 BMP 字需另做 UTF-16 代理對 */
+            }
+            if (which == 1 && str[0][0] && str[1][0]) {
+                g_charmap[str[1][0]] = str[0][0];
+                count++;
+            }
+            which ^= 1;
+            i = j;
+        }
+    }
+    xfree(buf);
+    CloseHandle(f);
+    logw(L"charmap %s: %d", path, count);
+}
+
+static void load_config(void)
+{
+    WCHAR p[MAX_PATH];
+    int n;
+    n = GetModuleFileNameW(NULL, g_dir, MAX_PATH);
+    while (n > 0 && g_dir[n - 1] != L'\\') n--;
+    g_dir[n] = 0;
+    g_dirlen = n;
+    lstrcpyW(g_ini, g_dir);
+    lstrcatW(g_ini, CFG_NAME);
+
+    if (GetPrivateProfileIntW(L"locale", L"log", 0, g_ini)) {
+        lstrcpyW(p, g_dir);
+        lstrcatW(p, L"galtl_locale.log");
+        g_log = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    }
+    g_cp = GetPrivateProfileIntW(L"locale", L"codepage", 932, g_ini);
+    g_lcid = GetPrivateProfileIntW(L"locale", L"lcid", 0x0411, g_ini);
+    if (!GetEnvironmentVariableW(L"GALTL_LANG", g_lang, 64))
+        GetPrivateProfileStringW(L"locale", L"lang", L"", g_lang, 64, g_ini);
+
+    g_fontmap = xalloc(8192 * sizeof(WCHAR));
+    if (g_fontmap && !GetPrivateProfileSectionW(L"fonts", g_fontmap, 8192, g_ini)) {
+        xfree(g_fontmap);
+        g_fontmap = NULL;
+    }
+
+    /* 借字表：語言資料夾優先，其次遊戲資料夾 */
+    lstrcpyW(p, g_dir);
+    if (g_lang[0]) {
+        wsprintfW(p, L"%slang\\%s\\galtl_charmap.json", g_dir, g_lang);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) p[0] = 0;
+    } else {
+        p[0] = 0;
+    }
+    if (!p[0]) wsprintfW(p, L"%sgaltl_charmap.json", g_dir);
+    load_charmap_file(p);
+    logw(L"galtl_locale: dir=%s cp=%u lang=%s", g_dir, g_cp, g_lang);
+}
+
+static void add_fonts_in(const WCHAR *dir)
+{
+    WCHAR pat[MAX_PATH], f[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE h;
+    wsprintfW(pat, L"%s*", dir);
+    h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const WCHAR *ext = fd.cFileName + lstrlenW(fd.cFileName);
+        while (ext > fd.cFileName && *ext != L'.') ext--;
+        if (!lstrcmpiW(ext, L".ttf") || !lstrcmpiW(ext, L".ttc") || !lstrcmpiW(ext, L".otf")) {
+            wsprintfW(f, L"%s%s", dir, fd.cFileName);
+            logw(L"font %s: %d", f, AddFontResourceExW(f, FR_PRIVATE, NULL));
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static BOOL CALLBACK fonts_once(PINIT_ONCE o, PVOID p, PVOID *c)
+{
+    WCHAR d[MAX_PATH];
+    (void)o; (void)p; (void)c;
+    wsprintfW(d, L"%sfonts\\", g_dir);
+    add_fonts_in(d);
+    if (g_lang[0]) {
+        wsprintfW(d, L"%slang\\%s\\fonts\\", g_dir, g_lang);
+        add_fonts_in(d);
+    }
+    return TRUE;
+}
+
+static void ensure_fonts(void)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, fonts_once, NULL, NULL);
+}
+
+/* 依 [fonts] 把字型名稱換掉；"*" 是預設。有換回傳 TRUE。 */
+static BOOL map_font(WCHAR *face)
+{
+    const WCHAR *e, *star = NULL;
+    if (!g_fontmap) return FALSE;
+    for (e = g_fontmap; *e; e += lstrlenW(e) + 1) {
+        const WCHAR *eq = e;
+        int klen;
+        while (*eq && *eq != L'=') eq++;
+        if (!*eq) continue;
+        klen = (int)(eq - e);
+        if (klen == 1 && e[0] == L'*') { star = eq + 1; continue; }
+        if (klen == lstrlenW(face) && CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, e, klen, face, klen) == CSTR_EQUAL) {
+            lstrcpynW(face, eq + 1, LF_FACESIZE);
+            return TRUE;
+        }
+    }
+    if (star) { lstrcpynW(face, star, LF_FACESIZE); return TRUE; }
+    return FALSE;
+}
+
+/* 遊戲資料夾內的檔案，若 lang\<語言>\ 下有同名檔就改用它。out 容量 MAX_PATH。 */
+static const WCHAR *redirect(const WCHAR *in, WCHAR *out)
+{
+    WCHAR full[MAX_PATH];
+    const WCHAR *rel;
+    if (!g_lang[0] || !in) return in;
+    if (!GetFullPathNameW(in, MAX_PATH, full, NULL)) return in;
+    if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, full, g_dirlen, g_dir, g_dirlen) != CSTR_EQUAL) return in;
+    rel = full + g_dirlen;
+    if (CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, rel, 5, L"lang\\", 5) == CSTR_EQUAL) return in;
+    if (lstrlenW(g_dir) + lstrlenW(g_lang) + lstrlenW(rel) + 7 >= MAX_PATH) return in;
+    wsprintfW(out, L"%slang\\%s\\%s", g_dir, g_lang, rel);
+    if (GetFileAttributesW(out) == INVALID_FILE_ATTRIBUTES) return in;
+    logw(L"redirect %s", rel);
+    return out;
+}
+
+/* ---------- 語系查詢 ---------- */
+
+static UINT map_cp(UINT cp) { return (cp == CP_ACP || cp == CP_OEMCP || cp == CP_THREAD_ACP) ? g_cp : cp; }
+static LCID map_lcid(LCID l)
+{
+    return (l == LOCALE_USER_DEFAULT || l == LOCALE_SYSTEM_DEFAULT || l == 0 ||
+            l == GetUserDefaultLCID() || l == GetSystemDefaultLCID()) ? g_lcid : l;
+}
+
+static UINT WINAPI h_GetACP(void) { return g_cp; }
+static UINT WINAPI h_GetOEMCP(void) { return g_cp; }
+static BOOL WINAPI h_GetCPInfo(UINT cp, LPCPINFO i) { return GetCPInfo(map_cp(cp), i); }
+static BOOL WINAPI h_IsDBCSLeadByte(BYTE b) { return IsDBCSLeadByteEx(g_cp, b); }
+static LANGID WINAPI h_GetLangID(void) { return LANGIDFROMLCID(g_lcid); }
+static LCID WINAPI h_GetLCID(void) { return g_lcid; }
+
+static int WINAPI h_MultiByteToWideChar(UINT cp, DWORD f, LPCCH s, int n, LPWSTR w, int wn)
+{
+    return MultiByteToWideChar(map_cp(cp), f, s, n, w, wn);
+}
+
+static int WINAPI h_WideCharToMultiByte(UINT cp, DWORD f, LPCWCH w, int wn, LPSTR s, int n, LPCCH d, LPBOOL u)
+{
+    cp = map_cp(cp);
+    if (cp == CP_UTF8 || cp == CP_UTF7) return WideCharToMultiByte(cp, f, w, wn, s, n, NULL, NULL);
+    return WideCharToMultiByte(cp, f, w, wn, s, n, d, u);
+}
+
+static int WINAPI h_GetLocaleInfoA(LCID l, LCTYPE t, LPSTR out, int cap)
+{
+    WCHAR w[256];
+    char tmp[512];
+    int n;
+    if (!GetLocaleInfoW(map_lcid(l), t, w, 256)) return 0;
+    n = WideCharToMultiByte(g_cp, 0, w, -1, tmp, sizeof tmp, NULL, NULL);
+    if (!cap) return n;
+    if (n > cap) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+    CopyMemory(out, tmp, n);
+    return n;
+}
+
+static LPSTR WINAPI h_CharNextA(LPCSTR p) { return CharNextExA((WORD)g_cp, p, 0); }
+
+/* ---------- 檔案 ---------- */
+
+static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
+                                  DWORD disp, DWORD flags, HANDLE tmpl)
+{
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    const WCHAR *p = w;
+    HANDLE h;
+    if (!w) return CreateFileA(name, acc, share, sa, disp, flags, tmpl);
+    if (!(acc & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)))
+        p = redirect(w, buf);
+    h = CreateFileW(p, acc, share, sa, disp, flags, tmpl);
+    xfree(w);
+    return h;
+}
+
+static void fd_w2a(const WIN32_FIND_DATAW *w, LPWIN32_FIND_DATAA a)
+{
+    CopyMemory(a, w, FIELD_OFFSET(WIN32_FIND_DATAA, cFileName));
+    w2a(w->cFileName, a->cFileName, MAX_PATH);
+    if (!w2a(w->cAlternateFileName, a->cAlternateFileName, 14)) a->cAlternateFileName[0] = 0;
+}
+
+static HANDLE WINAPI h_FindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd)
+{
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WIN32_FIND_DATAW fw;
+    HANDLE h;
+    if (!w) return FindFirstFileA(name, fd);
+    h = FindFirstFileW(redirect(w, buf), &fw);
+    xfree(w);
+    if (h != INVALID_HANDLE_VALUE) fd_w2a(&fw, fd);
+    return h;
+}
+
+static BOOL WINAPI h_FindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fd)
+{
+    WIN32_FIND_DATAW fw;
+    if (!FindNextFileW(h, &fw)) return FALSE;
+    fd_w2a(&fw, fd);
+    return TRUE;
+}
+
+static DWORD WINAPI h_GetFileAttributesA(LPCSTR name)
+{
+    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    DWORD r;
+    if (!w) return GetFileAttributesA(name);
+    r = GetFileAttributesW(redirect(w, buf));
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
+{
+    WCHAR *w = a2w(name, -1, NULL);
+    BOOL r = w ? CreateDirectoryW(w, sa) : CreateDirectoryA(name, sa);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_DeleteFileA(LPCSTR name)
+{
+    WCHAR *w = a2w(name, -1, NULL);
+    BOOL r = w ? DeleteFileW(w) : DeleteFileA(name);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_SetCurrentDirectoryA(LPCSTR name)
+{
+    WCHAR *w = a2w(name, -1, NULL);
+    BOOL r = w ? SetCurrentDirectoryW(w) : SetCurrentDirectoryA(name);
+    xfree(w);
+    return r;
+}
+
+/* A 版「取得路徑」共用：回傳寫入的位元組數（不含結尾），容量不足時回傳需要的大小（含結尾）。 */
+static DWORD put_path(LPCWSTR w, LPSTR out, DWORD cap)
+{
+    char tmp[MAX_PATH * 2];
+    DWORD n;
+    path_w2a(w, tmp, sizeof tmp);
+    n = lstrlenA(tmp);
+    if (n + 1 > cap) return n + 1;
+    CopyMemory(out, tmp, n + 1);
+    return n;
+}
+
+static DWORD WINAPI h_GetCurrentDirectoryA(DWORD cap, LPSTR out)
+{
+    WCHAR w[MAX_PATH];
+    if (!GetCurrentDirectoryW(MAX_PATH, w)) return 0;
+    return put_path(w, out, cap);
+}
+
+static DWORD WINAPI h_GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap)
+{
+    WCHAR w[MAX_PATH];
+    char tmp[MAX_PATH * 2];
+    DWORD n;
+    if (!GetModuleFileNameW(m, w, MAX_PATH)) return 0;
+    path_w2a(w, tmp, sizeof tmp);
+    n = lstrlenA(tmp);
+    if (!cap) return 0;
+    if (n >= cap) {  /* 與系統行為一致：截斷並回傳 cap */
+        CopyMemory(out, tmp, cap - 1);
+        out[cap - 1] = 0;
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return cap;
+    }
+    CopyMemory(out, tmp, n + 1);
+    return n;
+}
+
+static DWORD WINAPI h_GetFullPathNameA(LPCSTR name, DWORD cap, LPSTR out, LPSTR *part)
+{
+    WCHAR full[MAX_PATH], *w = a2w(name, -1, NULL);
+    DWORD n;
+    if (!w) return GetFullPathNameA(name, cap, out, part);
+    n = GetFullPathNameW(w, MAX_PATH, full, NULL);
+    xfree(w);
+    if (!n) return 0;
+    n = put_path(full, out, cap);
+    if (n < cap && part) {
+        LPSTR q = out, last = NULL;
+        for (; *q; q = CharNextExA((WORD)g_cp, q, 0))
+            if (*q == '\\') last = q;
+        *part = (last && last[1]) ? last + 1 : NULL;
+    }
+    return n;
+}
+
+static int patch_module(HMODULE m);
+
+static int in_game_dir(HMODULE m)
+{
+    WCHAR p[MAX_PATH];
+    return m && m != g_self && GetModuleFileNameW(m, p, MAX_PATH) &&
+           CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, p, g_dirlen, g_dir, g_dirlen) == CSTR_EQUAL;
+}
+
+static HMODULE after_load(HMODULE m)
+{
+    if (in_game_dir(m)) patch_module(m);
+    return m;
+}
+
+static HMODULE WINAPI h_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
+{
+    return after_load(LoadLibraryExW(n, f, fl));
+}
+
+static HMODULE WINAPI h_LoadLibraryW(LPCWSTR n) { return h_LoadLibraryExW(n, NULL, 0); }
+
+static HMODULE WINAPI h_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
+{
+    WCHAR *w = a2w(n, -1, NULL);
+    HMODULE m = w ? h_LoadLibraryExW(w, f, fl) : after_load(LoadLibraryExA(n, f, fl));
+    xfree(w);
+    return m;
+}
+
+static HMODULE WINAPI h_LoadLibraryA(LPCSTR n) { return h_LoadLibraryExA(n, NULL, 0); }
+
+/* ---------- 視窗 ---------- */
+
+static void set_text_w(HWND h, LPCSTR s)
+{
+    WCHAR *w = a2w(s, -1, NULL);
+    /* 直接交給 DefWindowProcW：繞過 ANSI 視窗程序用系統語系轉換造成的亂碼 */
+    if (w) DefWindowProcW(h, WM_SETTEXT, 0, (LPARAM)w);
+    xfree(w);
+}
+
+static HWND WINAPI h_CreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR title, DWORD st, int x, int y, int cx, int cy,
+                                    HWND parent, HMENU menu, HINSTANCE inst, LPVOID param)
+{
+    HWND h = CreateWindowExA(ex, cls, title, st, x, y, cx, cy, parent, menu, inst, param);
+    if (h && title && HIWORD(title)) set_text_w(h, title);
+    return h;
+}
+
+static BOOL WINAPI h_SetWindowTextA(HWND h, LPCSTR s)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    if (pid != GetCurrentProcessId() || !s) return SetWindowTextA(h, s);
+    set_text_w(h, s);
+    return TRUE;
+}
+
+static BOOL WINAPI h_SetDlgItemTextA(HWND d, int id, LPCSTR s)
+{
+    HWND h = GetDlgItem(d, id);
+    return h ? h_SetWindowTextA(h, s) : FALSE;
+}
+
+static int WINAPI h_MessageBoxA(HWND h, LPCSTR text, LPCSTR cap, UINT t)
+{
+    WCHAR *a = a2w(text, -1, NULL), *b = a2w(cap, -1, NULL);
+    int r = MessageBoxW(h, a, b, t);
+    xfree(a);
+    xfree(b);
+    return r;
+}
+
+/* ---------- 字型 ---------- */
+
+static void lf_a2w(const LOGFONTA *a, LOGFONTW *w, BOOL *mapped)
+{
+    CopyMemory(w, a, FIELD_OFFSET(LOGFONTA, lfFaceName));
+    w->lfFaceName[0] = 0;
+    MultiByteToWideChar(g_cp, 0, a->lfFaceName, -1, w->lfFaceName, LF_FACESIZE);
+    w->lfFaceName[LF_FACESIZE - 1] = 0;
+    *mapped = map_font(w->lfFaceName);
+    if (*mapped) w->lfCharSet = DEFAULT_CHARSET;  /* 讓替換後的字型名稱優先於字元集 */
+}
+
+static HFONT WINAPI h_CreateFontIndirectA(const LOGFONTA *a)
+{
+    LOGFONTW w;
+    BOOL mapped;
+    if (!a) return CreateFontIndirectA(a);
+    ensure_fonts();
+    lf_a2w(a, &w, &mapped);
+    if (mapped) logw(L"font -> %s", w.lfFaceName);
+    return CreateFontIndirectW(&w);
+}
+
+static HFONT WINAPI h_CreateFontA(int h, int w, int esc, int ori, int wt, DWORD it, DWORD ul, DWORD so, DWORD cs,
+                                 DWORD op, DWORD cp, DWORD q, DWORD pf, LPCSTR face)
+{
+    LOGFONTA lf;
+    lf.lfHeight = h; lf.lfWidth = w; lf.lfEscapement = esc; lf.lfOrientation = ori; lf.lfWeight = wt;
+    lf.lfItalic = (BYTE)it; lf.lfUnderline = (BYTE)ul; lf.lfStrikeOut = (BYTE)so; lf.lfCharSet = (BYTE)cs;
+    lf.lfOutPrecision = (BYTE)op; lf.lfClipPrecision = (BYTE)cp; lf.lfQuality = (BYTE)q; lf.lfPitchAndFamily = (BYTE)pf;
+    lf.lfFaceName[0] = 0;
+    if (face) lstrcpynA(lf.lfFaceName, face, LF_FACESIZE);
+    return h_CreateFontIndirectA(&lf);
+}
+
+static int WINAPI h_AddFontResourceA(LPCSTR name)
+{
+    WCHAR *w = a2w(name, -1, NULL);
+    int r;
+    ensure_fonts();
+    r = w ? AddFontResourceW(w) : AddFontResourceA(name);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_RemoveFontResourceA(LPCSTR name)
+{
+    WCHAR *w = a2w(name, -1, NULL);
+    BOOL r = w ? RemoveFontResourceW(w) : RemoveFontResourceA(name);
+    xfree(w);
+    return r;
+}
+
+struct enum_ctx {
+    FONTENUMPROCA proc;
+    LPARAM lp;
+    const char *orig;   /* 有替換時回報原本要求的名稱，讓遊戲的字型檢查通過 */
+};
+
+static void tm_w2a(const TEXTMETRICW *w, TEXTMETRICA *a)
+{
+    a->tmHeight = w->tmHeight; a->tmAscent = w->tmAscent; a->tmDescent = w->tmDescent;
+    a->tmInternalLeading = w->tmInternalLeading; a->tmExternalLeading = w->tmExternalLeading;
+    a->tmAveCharWidth = w->tmAveCharWidth; a->tmMaxCharWidth = w->tmMaxCharWidth; a->tmWeight = w->tmWeight;
+    a->tmOverhang = w->tmOverhang; a->tmDigitizedAspectX = w->tmDigitizedAspectX;
+    a->tmDigitizedAspectY = w->tmDigitizedAspectY;
+    a->tmFirstChar = w->tmFirstChar > 0xFF ? 0xFF : (BYTE)w->tmFirstChar;
+    a->tmLastChar = w->tmLastChar > 0xFF ? 0xFF : (BYTE)w->tmLastChar;
+    a->tmDefaultChar = w->tmDefaultChar > 0xFF ? 0x1F : (BYTE)w->tmDefaultChar;
+    a->tmBreakChar = w->tmBreakChar > 0xFF ? 0x20 : (BYTE)w->tmBreakChar;
+    a->tmItalic = w->tmItalic; a->tmUnderlined = w->tmUnderlined; a->tmStruckOut = w->tmStruckOut;
+    a->tmPitchAndFamily = w->tmPitchAndFamily; a->tmCharSet = w->tmCharSet;
+}
+
+static int CALLBACK enum_thunk(const LOGFONTW *lfw, const TEXTMETRICW *tmw, DWORD type, LPARAM lp)
+{
+    struct enum_ctx *c = (struct enum_ctx *)lp;
+    const ENUMLOGFONTEXW *ew = (const ENUMLOGFONTEXW *)lfw;
+    const NEWTEXTMETRICEXW *nw = (const NEWTEXTMETRICEXW *)tmw;
+    ENUMLOGFONTEXA ea;
+    NEWTEXTMETRICEXA na;
+    ZeroMemory(&ea, sizeof ea);
+    ZeroMemory(&na, sizeof na);
+    CopyMemory(&ea.elfLogFont, &ew->elfLogFont, FIELD_OFFSET(LOGFONTA, lfFaceName));
+    w2a(ew->elfLogFont.lfFaceName, ea.elfLogFont.lfFaceName, LF_FACESIZE);
+    w2a(ew->elfFullName, (char *)ea.elfFullName, LF_FULLFACESIZE);
+    w2a(ew->elfStyle, (char *)ea.elfStyle, LF_FACESIZE);
+    w2a(ew->elfScript, (char *)ea.elfScript, LF_FACESIZE);
+    if (c->orig) {
+        lstrcpynA(ea.elfLogFont.lfFaceName, c->orig, LF_FACESIZE);
+        lstrcpynA((char *)ea.elfFullName, c->orig, LF_FULLFACESIZE);
+    }
+    tm_w2a((const TEXTMETRICW *)&nw->ntmTm, (TEXTMETRICA *)&na.ntmTm);
+    if (type & TRUETYPE_FONTTYPE) {
+        na.ntmTm.ntmFlags = nw->ntmTm.ntmFlags; na.ntmTm.ntmSizeEM = nw->ntmTm.ntmSizeEM;
+        na.ntmTm.ntmCellHeight = nw->ntmTm.ntmCellHeight; na.ntmTm.ntmAvgWidth = nw->ntmTm.ntmAvgWidth;
+        na.ntmFontSig = nw->ntmFontSig;
+    }
+    return c->proc((LOGFONTA *)&ea, (TEXTMETRICA *)&na, type, c->lp);
+}
+
+static int WINAPI h_EnumFontFamiliesExA(HDC dc, LPLOGFONTA lf, FONTENUMPROCA proc, LPARAM lp, DWORD fl)
+{
+    LOGFONTW w;
+    BOOL mapped;
+    struct enum_ctx c;
+    if (!lf || !proc) return EnumFontFamiliesExA(dc, lf, proc, lp, fl);
+    ensure_fonts();
+    lf_a2w(lf, &w, &mapped);
+    if (mapped) w.lfCharSet = lf->lfCharSet;  /* 列舉時保留遊戲要求的字元集 */
+    c.proc = proc; c.lp = lp; c.orig = mapped ? lf->lfFaceName : NULL;
+    return EnumFontFamiliesExW(dc, &w, enum_thunk, (LPARAM)&c, fl);
+}
+
+/* ---------- 畫字 ---------- */
+
+static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR s, int n)
+{
+    int wn;
+    WCHAR *w = text_w(s, n, &wn);
+    BOOL r = w ? TextOutW(dc, x, y, w, wn) : TextOutA(dc, x, y, s, n);
+    xfree(w);
+    return r;
+}
+
+/* BGI 的主要畫字路徑：引擎自己用 932 轉成 UTF-16 再 TextOutW，這裡只做借字反查 */
+static BOOL WINAPI h_TextOutW(HDC dc, int x, int y, LPCWSTR s, int n)
+{
+    WCHAR one, *w;
+    BOOL r;
+    if (!g_charmap || !s || n <= 0) return TextOutW(dc, x, y, s, n);
+    if (n == 1) { one = g_charmap[s[0]] ? g_charmap[s[0]] : s[0]; return TextOutW(dc, x, y, &one, 1); }
+    w = xalloc(n * sizeof(WCHAR));
+    if (!w) return TextOutW(dc, x, y, s, n);
+    CopyMemory(w, s, n * sizeof(WCHAR));
+    apply_charmap(w, n);
+    r = TextOutW(dc, x, y, w, n);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_ExtTextOutA(HDC dc, int x, int y, UINT o, const RECT *rc, LPCSTR s, UINT n, const INT *dx)
+{
+    int wn, i, k = 0, step = (o & ETO_PDY) ? 2 : 1;
+    WCHAR *w;
+    INT *wdx = NULL;
+    BOOL r;
+    if ((o & ETO_GLYPH_INDEX) || !s) return ExtTextOutA(dc, x, y, o, rc, s, n, dx);
+    w = text_w(s, n, &wn);
+    if (!w) return ExtTextOutA(dc, x, y, o, rc, s, n, dx);
+    if (dx) {
+        /* A 版的間距是每個位元組一項，W 版是每個字一項：雙位元組字把兩項相加 */
+        wdx = xalloc((wn + 1) * step * sizeof(INT));
+        for (i = 0; wdx && i < (int)n && k < wn; k++) {
+            int len = (IsDBCSLeadByteEx(g_cp, (BYTE)s[i]) && i + 1 < (int)n) ? 2 : 1;
+            int j, m;
+            for (m = 0; m < step; m++) {
+                wdx[k * step + m] = 0;
+                for (j = 0; j < len; j++) wdx[k * step + m] += dx[(i + j) * step + m];
+            }
+            i += len;
+        }
+        if (wdx && k != wn) { xfree(wdx); wdx = NULL; }
+    }
+    r = ExtTextOutW(dc, x, y, o, rc, w, wn, wdx);
+    xfree(wdx);
+    xfree(w);
+    return r;
+}
+
+static int WINAPI h_DrawTextA(HDC dc, LPCSTR s, int n, LPRECT rc, UINT fmt)
+{
+    int wn, r;
+    WCHAR *w = text_w(s, n, &wn);
+    if (!w) return DrawTextA(dc, s, n, rc, fmt);
+    /* shortcut: 不支援 DT_MODIFYSTRING 回寫，遇到需要回寫的遊戲再補 */
+    r = DrawTextW(dc, w, wn, rc, fmt & ~DT_MODIFYSTRING);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_GetTextExtentPoint32A(HDC dc, LPCSTR s, int n, LPSIZE sz)
+{
+    int wn;
+    WCHAR *w = text_w(s, n, &wn);
+    BOOL r = w ? GetTextExtentPoint32W(dc, w, wn, sz) : GetTextExtentPoint32A(dc, s, n, sz);
+    xfree(w);
+    return r;
+}
+
+static BOOL WINAPI h_GetTextExtentPointA(HDC dc, LPCSTR s, int n, LPSIZE sz)
+{
+    int wn;
+    WCHAR *w = text_w(s, n, &wn);
+    BOOL r = w ? GetTextExtentPointW(dc, w, wn, sz) : GetTextExtentPointA(dc, s, n, sz);
+    xfree(w);
+    return r;
+}
+
+static DWORD WINAPI h_GetGlyphOutlineA(HDC dc, UINT ch, UINT fmt, LPGLYPHMETRICS gm, DWORD cb, LPVOID buf,
+                                      const MAT2 *mat)
+{
+    char b[2];
+    WCHAR w = 0;
+    int n;
+    if (fmt & GGO_GLYPH_INDEX) return GetGlyphOutlineA(dc, ch, fmt, gm, cb, buf, mat);
+    if (ch > 0xFF) { b[0] = (char)(ch >> 8); b[1] = (char)ch; n = 2; }
+    else { b[0] = (char)ch; n = 1; }
+    if (MultiByteToWideChar(g_cp, 0, b, n, &w, 1) != 1) return GetGlyphOutlineA(dc, ch, fmt, gm, cb, buf, mat);
+    apply_charmap(&w, 1);
+    return GetGlyphOutlineW(dc, w, fmt, gm, cb, buf, mat);
+}
+
+/* ---------- 接管表與 IAT 改寫 ---------- */
+
+static FARPROC WINAPI h_GetProcAddress(HMODULE m, LPCSTR name);
+
+#define H(dll, fn, hook) { dll, #fn, (void *)hook, NULL }
+static struct hook {
+    const char *dll, *name;
+    void *hook;
+    void *real;
+} HOOKS[] = {
+    H("kernel32.dll", GetACP, h_GetACP),
+    H("kernel32.dll", GetOEMCP, h_GetOEMCP),
+    H("kernel32.dll", GetCPInfo, h_GetCPInfo),
+    H("kernel32.dll", IsDBCSLeadByte, h_IsDBCSLeadByte),
+    H("kernel32.dll", MultiByteToWideChar, h_MultiByteToWideChar),
+    H("kernel32.dll", WideCharToMultiByte, h_WideCharToMultiByte),
+    H("kernel32.dll", GetSystemDefaultLangID, h_GetLangID),
+    H("kernel32.dll", GetUserDefaultLangID, h_GetLangID),
+    H("kernel32.dll", GetSystemDefaultLCID, h_GetLCID),
+    H("kernel32.dll", GetUserDefaultLCID, h_GetLCID),
+    H("kernel32.dll", GetThreadLocale, h_GetLCID),
+    H("kernel32.dll", GetLocaleInfoA, h_GetLocaleInfoA),
+    H("kernel32.dll", CreateFileA, h_CreateFileA),
+    H("kernel32.dll", FindFirstFileA, h_FindFirstFileA),
+    H("kernel32.dll", FindNextFileA, h_FindNextFileA),
+    H("kernel32.dll", GetFileAttributesA, h_GetFileAttributesA),
+    H("kernel32.dll", CreateDirectoryA, h_CreateDirectoryA),
+    H("kernel32.dll", DeleteFileA, h_DeleteFileA),
+    H("kernel32.dll", SetCurrentDirectoryA, h_SetCurrentDirectoryA),
+    H("kernel32.dll", GetCurrentDirectoryA, h_GetCurrentDirectoryA),
+    H("kernel32.dll", GetModuleFileNameA, h_GetModuleFileNameA),
+    H("kernel32.dll", GetFullPathNameA, h_GetFullPathNameA),
+    H("kernel32.dll", LoadLibraryA, h_LoadLibraryA),
+    H("kernel32.dll", LoadLibraryExA, h_LoadLibraryExA),
+    H("kernel32.dll", LoadLibraryW, h_LoadLibraryW),
+    H("kernel32.dll", LoadLibraryExW, h_LoadLibraryExW),
+    H("kernel32.dll", GetProcAddress, h_GetProcAddress),
+    H("user32.dll", CharNextA, h_CharNextA),
+    H("user32.dll", CreateWindowExA, h_CreateWindowExA),
+    H("user32.dll", SetWindowTextA, h_SetWindowTextA),
+    H("user32.dll", SetDlgItemTextA, h_SetDlgItemTextA),
+    H("user32.dll", MessageBoxA, h_MessageBoxA),
+    H("user32.dll", DrawTextA, h_DrawTextA),
+    H("gdi32.dll", CreateFontA, h_CreateFontA),
+    H("gdi32.dll", CreateFontIndirectA, h_CreateFontIndirectA),
+    H("gdi32.dll", AddFontResourceA, h_AddFontResourceA),
+    H("gdi32.dll", RemoveFontResourceA, h_RemoveFontResourceA),
+    H("gdi32.dll", EnumFontFamiliesExA, h_EnumFontFamiliesExA),
+    H("gdi32.dll", TextOutA, h_TextOutA),
+    H("gdi32.dll", TextOutW, h_TextOutW),
+    H("gdi32.dll", ExtTextOutA, h_ExtTextOutA),
+    H("gdi32.dll", GetTextExtentPoint32A, h_GetTextExtentPoint32A),
+    H("gdi32.dll", GetTextExtentPointA, h_GetTextExtentPointA),
+    H("gdi32.dll", GetGlyphOutlineA, h_GetGlyphOutlineA),
+};
+#define NHOOKS (sizeof HOOKS / sizeof HOOKS[0])
+
+static struct hook *find_hook(const char *name)
+{
+    unsigned i;
+    for (i = 0; i < NHOOKS; i++)
+        if (HOOKS[i].hook && !lstrcmpA(HOOKS[i].name, name)) return &HOOKS[i];
+    return NULL;
+}
+
+static FARPROC WINAPI h_GetProcAddress(HMODULE m, LPCSTR name)
+{
+    FARPROC p = GetProcAddress(m, name);
+    unsigned i;
+    if (!p || !HIWORD(name)) return p;
+    for (i = 0; i < NHOOKS; i++)  /* 只換掉真的系統函式，同名的遊戲自家函式不動 */
+        if (HOOKS[i].hook && HOOKS[i].real == (void *)p && !lstrcmpA(HOOKS[i].name, name)) return (FARPROC)HOOKS[i].hook;
+    return p;
+}
+
+static void put(void **slot, void *val)
+{
+    DWORD old;
+    if (*slot == val) return;
+    if (VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &old)) {
+        *slot = val;
+        VirtualProtect(slot, sizeof(void *), old, &old);
+    }
+}
+
+static int patch_module(HMODULE m)
+{
+    BYTE *base = (BYTE *)m;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_DATA_DIRECTORY *dd;
+    IMAGE_IMPORT_DESCRIPTOR *imp;
+    int count = 0;
+    if (((IMAGE_DOS_HEADER *)base)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dd->VirtualAddress) return 0;
+    for (imp = (IMAGE_IMPORT_DESCRIPTOR *)(base + dd->VirtualAddress); imp->Name; imp++) {
+        IMAGE_THUNK_DATA *ft = (IMAGE_THUNK_DATA *)(base + imp->FirstThunk);
+        IMAGE_THUNK_DATA *oft = imp->OriginalFirstThunk ? (IMAGE_THUNK_DATA *)(base + imp->OriginalFirstThunk) : NULL;
+        for (; ft->u1.Function; ft++) {
+            struct hook *h = NULL;
+            if (oft) {  /* 有名稱表就依名稱比對 */
+                if (!IMAGE_SNAP_BY_ORDINAL(oft->u1.Ordinal))
+                    h = find_hook((const char *)((IMAGE_IMPORT_BY_NAME *)(base + oft->u1.AddressOfData))->Name);
+                oft++;
+            } else {    /* 舊 Borland/Delphi 程式只有位址表：依已解析的位址比對 */
+                unsigned i;
+                for (i = 0; i < NHOOKS && !h; i++)
+                    if (HOOKS[i].hook && HOOKS[i].real && (void *)ft->u1.Function == HOOKS[i].real) h = &HOOKS[i];
+            }
+            if (h) { put((void **)&ft->u1.Function, h->hook); count++; }
+        }
+    }
+    {
+        WCHAR p[MAX_PATH];
+        GetModuleFileNameW(m, p, MAX_PATH);
+        logw(L"patched %s: %d", p, count);
+    }
+    return count;
+}
+
+/* [locale] skip=GetACP,GetThreadLocale：依引擎關掉不該接管的函式（例如 QLIE 的 Delphi RTL 依 ACP 切字） */
+static void disable_hooks(void)
+{
+    WCHAR list[1024], *p, *q;
+    char name[64];
+    unsigned i;
+    GetPrivateProfileStringW(L"locale", L"skip", L"", list, 1024, g_ini);
+    for (p = list; *p; p = q) {
+        for (q = p; *q && *q != L','; q++) {}
+        if (*q) *q++ = 0;
+        while (*p == L' ') p++;
+        WideCharToMultiByte(CP_ACP, 0, p, -1, name, sizeof name, NULL, NULL);
+        for (i = 0; i < NHOOKS; i++)
+            if (!lstrcmpiA(HOOKS[i].name, name)) { HOOKS[i].hook = NULL; logw(L"skip %s", p); }
+    }
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
+{
+    unsigned i;
+    (void)res;
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    g_self = inst;
+    DisableThreadLibraryCalls(inst);
+    for (i = 0; i < NHOOKS; i++)
+        HOOKS[i].real = (void *)GetProcAddress(GetModuleHandleA(HOOKS[i].dll), HOOKS[i].name);
+    load_config();
+    disable_hooks();
+    patch_module(GetModuleHandleW(NULL));
+    return TRUE;
+}

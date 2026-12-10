@@ -1,0 +1,43 @@
+name: 免轉區相容元件
+# 建置 32 位元相容元件（winmm.dll / version.dll 代理）與啟動檔，並在英文語系 Windows 上跑自製 ANSI 測試
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [compat/**, .github/workflows/compat.yml]
+  pull_request:
+    paths: [compat/**, .github/workflows/compat.yml]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 建置（MSVC x86）
+        shell: cmd
+        run: compat\build.bat
+      - name: 下載測試字型（Noto Sans CJK，固定雜湊）
+        run: python packaging/fetch_font.py
+      - name: ANSI 測試（系統語系 cp1252，元件須讓每項通過；對照組須失敗）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/winmm.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc
+      - name: 組出放課後 1 試用包
+        run: python compat/make_bundle.py compat/build galtl/tools/fonts compat/build/bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galtl-compat-houkago-trial
+          path: compat/build/bundle/
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: galtl-compat-win32
+          path: |
+            compat/build/winmm.dll
+            compat/build/version.dll
+            compat/build/galtl_launcher.exe
+            compat/README.md
+          retention-days: 30
