@@ -629,6 +629,22 @@ static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR s, int n)
     return r;
 }
 
+/* BGI 的主要畫字路徑：引擎自己用 932 轉成 UTF-16 再 TextOutW，這裡只做借字反查 */
+static BOOL WINAPI h_TextOutW(HDC dc, int x, int y, LPCWSTR s, int n)
+{
+    WCHAR one, *w;
+    BOOL r;
+    if (!g_charmap || !s || n <= 0) return TextOutW(dc, x, y, s, n);
+    if (n == 1) { one = g_charmap[s[0]] ? g_charmap[s[0]] : s[0]; return TextOutW(dc, x, y, &one, 1); }
+    w = xalloc(n * sizeof(WCHAR));
+    if (!w) return TextOutW(dc, x, y, s, n);
+    CopyMemory(w, s, n * sizeof(WCHAR));
+    apply_charmap(w, n);
+    r = TextOutW(dc, x, y, w, n);
+    xfree(w);
+    return r;
+}
+
 static BOOL WINAPI h_ExtTextOutA(HDC dc, int x, int y, UINT o, const RECT *rc, LPCSTR s, UINT n, const INT *dx)
 {
     int wn, i, k = 0, step = (o & ETO_PDY) ? 2 : 1;
@@ -750,6 +766,7 @@ static struct hook {
     H("gdi32.dll", RemoveFontResourceA, h_RemoveFontResourceA),
     H("gdi32.dll", EnumFontFamiliesExA, h_EnumFontFamiliesExA),
     H("gdi32.dll", TextOutA, h_TextOutA),
+    H("gdi32.dll", TextOutW, h_TextOutW),
     H("gdi32.dll", ExtTextOutA, h_ExtTextOutA),
     H("gdi32.dll", GetTextExtentPoint32A, h_GetTextExtentPoint32A),
     H("gdi32.dll", GetTextExtentPointA, h_GetTextExtentPointA),

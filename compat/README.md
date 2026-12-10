@@ -22,7 +22,7 @@
 | 語系查詢 | GetACP、GetOEMCP、GetCPInfo、IsDBCSLeadByte、MultiByteToWideChar、WideCharToMultiByte、Get*DefaultLangID/LCID、GetThreadLocale、GetLocaleInfoA、CharNextA | 一律回報日文（932 / 0x0411） |
 | 檔案 | CreateFileA、FindFirstFileA/FindNextFileA、GetFileAttributesA、CreateDirectoryA、DeleteFileA、Get/SetCurrentDirectoryA、GetModuleFileNameA、GetFullPathNameA、LoadLibrary* | 檔名用 932 轉成 Unicode 再呼叫 W 版；讀檔時套用語言轉向；回傳路徑若含 932 表示不了的字（例如簡體資料夾名）改給 8.3 短路徑 |
 | 字型 | CreateFontA、CreateFontIndirectA、EnumFontFamiliesExA、AddFontResourceA、RemoveFontResourceA | 字型名稱用 932 解讀並依 `[fonts]` 替換；`fonts\` 內的字型以 FR_PRIVATE 載入，玩家不必安裝；列舉時回報原本要求的名稱，遊戲的字型檢查照樣通過 |
-| 畫字 | TextOutA、ExtTextOutA、DrawTextA、GetTextExtentPoint(32)A、GetGlyphOutlineA | 改走 W 版並依借字表把借用字換回真正的字（簡體字不再需要借字字型） |
+| 畫字 | TextOutA、TextOutW（只做借字反查）、ExtTextOutA、DrawTextA、GetTextExtentPoint(32)A、GetGlyphOutlineA | 改走 W 版並依借字表把借用字換回真正的字（簡體字不再需要借字字型） |
 | 視窗 | CreateWindowExA、SetWindowTextA、SetDlgItemTextA、MessageBoxA | 標題與訊息用 932 解讀後以 Unicode 設定 |
 
 ## 遊戲資料夾配置

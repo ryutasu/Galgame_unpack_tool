@@ -36,7 +36,7 @@ static int read_file_a(const char *name, char *out, int cap)
     return (int)got;
 }
 
-/* 用目前選入的字型把一段文字畫進 64x64 單色圖，回傳像素指標 */
+/* 用目前選入的字型把一段文字畫進 64x64 圖，回傳像素指標。wide：0=TextOutA、1=ExtTextOutW、2=TextOutW */
 static void *render(HDC dc, HBITMAP *bmp, int wide, const void *s, int n)
 {
     BITMAPINFO bi;
@@ -50,7 +50,8 @@ static void *render(HDC dc, HBITMAP *bmp, int wide, const void *s, int n)
     *bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     SelectObject(dc, *bmp);
     PatBlt(dc, 0, 0, 64, 64, WHITENESS);
-    if (wide) TextOutW(dc, 4, 4, (LPCWSTR)s, n);
+    if (wide == 2) TextOutW(dc, 4, 4, (LPCWSTR)s, n);
+    else if (wide) ExtTextOutW(dc, 4, 4, 0, NULL, (LPCWSTR)s, n, NULL);  /* 沒被接管：當參考答案 */
     else TextOutA(dc, 4, 4, (LPCSTR)s, n);
     GdiFlush();
     return bits;
@@ -143,6 +144,12 @@ int main(void)
     p2 = render(dc, &b2, 1, W_REAL, 1);
     p3 = render(dc, &b3, 1, W_BORROWED, 1);
     check(!memcmp(p1, p2, 64 * 64 * 4), "TextOutA borrowed char draws real char");
+    {   /* BGI 主路徑：引擎自己轉成 UTF-16 後 TextOutW 送借用字 */
+        HBITMAP b4;
+        void *p4 = render(dc, &b4, 2, W_BORROWED, 1);
+        check(!memcmp(p4, p2, 64 * 64 * 4), "TextOutW borrowed char draws real char");
+        DeleteObject(b4);
+    }
     check(memcmp(p2, p3, 64 * 64 * 4) != 0, "real and borrowed glyphs differ (test is meaningful)");
     {
         SIZE a, w;
