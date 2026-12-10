@@ -9,6 +9,9 @@ repack 把 patch/ 打成 out_dir/patch.xp3（遊戲已有 patch.xp3 時用 patch
 options：
     archives   要解的封包檔名，預設遊戲目錄下全部 *.xp3（patch*.xp3 依序覆蓋前面的）；
                預設會略過本工具輸出的補丁（內含 galtl_patch 標記），明列或 allow_patched 為真時照解
+    locale_free 免轉區：patch 內另放所有 CP932（無 BOM、非純 ASCII）文字檔的 UTF-16LE+BOM 版本
+               （含沒翻譯的系統腳本，因吉里吉里2 依系統語系解讀無 BOM 的文字）；未指定 font_name 時
+               字型改用簡繁日 Windows 都內建的 Microsoft JhengHei（target_lang=zh-Hans 時 Microsoft YaHei）
     font_name  有值時 repack 在 patch 內放入改好字型的設定：.tjs 的 userFace = "…" 與 .ks 的 [font/deffont face=…]
                （文字替換，只認字面值，不執行 TJS）；找不到 userFace 時 verify 會回報
     kag        覆蓋 ks.DEFAULT_RULES 的鍵：語音/背景/立繪/文字框標籤與說話人樣式（各作巨集不同）
@@ -24,6 +27,7 @@ import re
 import shutil
 import struct
 import tempfile
+import zlib
 from pathlib import Path
 
 from galtl.engine import Engine, register
@@ -31,6 +35,7 @@ from galtl.project import Entry
 
 from . import ks, tlg, xp3
 
+TEXT_EXT = ('.ks', '.tjs', '.asd', '.txt', '.csv', '.ini', '.func')   # locale_free 轉碼的文字檔
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tlg')
 AUDIO_EXT = ('.ogg', '.wav')
 
@@ -185,6 +190,8 @@ class KiriKiriEngine(Engine):
         patch = work_dir / 'patch'
         files = {p.name: p.read_bytes() for p in patch.iterdir()} if patch.is_dir() else {}
         files.update(self._font_files(work_dir, files))
+        if self.options.get('locale_free'):
+            files.update({k: v for k, v in self._unicode_files(work_dir).items() if k not in files})
         if not files:
             raise ValueError('沒有任何譯文，先 inject')
         files[MARKER] = b'galtl'
@@ -204,7 +211,7 @@ class KiriKiriEngine(Engine):
 
     def _font_files(self, work_dir, patched):
         """options.font_name → {patch 內檔名: 改好字型的內容}。已有譯文版本的 .ks 以譯文版本為底。"""
-        font = self.options.get('font_name')
+        font = self._font()
         if not font:
             return {}
         out = {}
@@ -220,6 +227,33 @@ class KiriKiriEngine(Engine):
                 out[base] = ks.encode(new, 'utf-16-le-bom')
         return out
 
+    def _font(self):
+        # 免轉區時的預設字型：英文家族名（CreateFontIndirectA 會用系統語系轉碼，ASCII 名在各語系都不變）
+        default = ('Microsoft YaHei' if self.options.get('target_lang') == 'zh-Hans' else 'Microsoft JhengHei') \
+            if self.options.get('locale_free') else None
+        return self.options.get('font_name') or default
+
+    def _unicode_files(self, work_dir):
+        """locale_free：各封包內 CP932 文字檔 → {檔名: UTF-16LE+BOM}。後面封包的同名檔覆蓋前面的。"""
+        state, out = self._state(work_dir), {}
+        for arc in state['archives']:
+            filt = arc.get('filter')
+            with xp3.Archive(str(Path(state['game_dir']) / arc['name'])) as a:
+                for e in a.entries:
+                    if not e.name.lower().endswith(TEXT_EXT) or (e.encrypted and not filt):
+                        continue
+                    base = _base(e.name)
+                    try:
+                        text, enc = ks.decode(a.read(e, filt=filt))
+                    except (ValueError, zlib.error):    # 名為文字其實是二進位：不動
+                        out.pop(base, None)
+                        continue
+                    if enc == 'cp932':
+                        out[base] = ks.encode(text, 'utf-16-le-bom')
+                    else:                               # 已是 Unicode 或純 ASCII：各語系都一樣
+                        out.pop(base, None)
+        return out
+
     def verify(self, work_dir):
         """原封包解包後沒被改過；每個腳本解碼再編碼與原檔一致（成品只出 patch，原封包不重封）。"""
         work_dir = Path(work_dir)
@@ -232,7 +266,7 @@ class KiriKiriEngine(Engine):
             text, enc = ks.decode(raw)
             if enc != 'krkr-mode2' and ks.encode(text, enc) != raw:   # 壓縮位元組依 zlib 版本而異，不比
                 problems.append(f'{name}：解碼再編碼與原檔不一致')
-        if self.options.get('font_name'):
+        if self._font():
             tjs = [ks.decode(p.read_bytes())[0] for p in (work_dir / 'tjs').rglob('*.tjs')]
             if not any(_USERFACE.search(t) for t in tjs):
                 problems.append('font_name：在 .tjs 裡找不到 userFace = "…" 的字面設定，字型不會被替換')

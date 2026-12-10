@@ -97,3 +97,17 @@ KAG 抽取与回写、TLG 预览，成品为 `patch.xp3`。旧的 `decrypt_ks.py
   repack 会自动把所有 `.tjs` 的 `userFace = "…"` 和 `.ks` 的 `[font/deffont face=…]`、`@font face=…` 换成该字体并放进 patch
   （纯文字替换，只认字面值，不执行 TJS；有译文的脚本以译文版本为底）。`.tjs` 里找不到 `userFace` 字面设定时 verify 会回报。
   没有任何译文时也能只出字体 patch，方便先测字体。
+### 免转区（`options.locale_free`，不靠 Locale Emulator；静态分析结论，待实机确认）
+
+催眠日記的 exe（KiriKiri2，2008）静态导入的多是 ANSI API，但在 NT 系统上会用 `GetProcAddress` 动态取
+`GetGlyphOutlineW`、`TextOutW`、`GetTextExtentPoint32W`、`CreateFileW`、`FindFirstFileW`、`GetFileAttributesW`，
+所以**文字绘制与封包读取走 Unicode**，中文字形不受系统语系影响。仍依系统语系（ANSI）转码的地方：
+
+| 位置 | 本作现况 | 靠资料能否解决 |
+|---|---|---|
+| 无 BOM 的文字档（`.ks`/`.tjs` 等） | 全部是 mode 1 加密的 UTF-16，没有 CP932 脚本（只有防解包占位 `.txt`） | 能：`locale_free` 把 CP932 文字档转成 UTF-16LE+BOM 放进 patch |
+| 字型名（`CreateFontIndirectA`） | `userFace` 是日文字型名，简繁系统多半没有 | 能：`locale_free` 预设改成英文名 `Microsoft JhengHei`／`Microsoft YaHei`（Windows 10 起各语系内建），或用 `font_name` 指定；字型名请用 ASCII |
+| 视窗标题、选单、`System.inform` 对话框（`SetWindowTextA`、`InsertMenuItemA`、`MessageBoxA`） | 日文字串，在简中、繁中、日文三种码页都编得出 | 部分：译文要选三种码页（936/950/932）都有的字，否则显示 `?`；完整解决需要相容 DLL |
+| 存档路径（`CreateDirectoryA`；`我的文件\<maker>\<标题>`） | 作品名的汉字三种码页都有 | 能：不要翻译 `APP_TITLE`／存档资料夹名 |
+| 安装路径（`GetModuleFileNameA`） | 游戏目录名含系统码页没有的字时会读不到封包 | 不能：请放纯 ASCII 路径，或用相容 DLL |
+| plugin（`extrans.dll`、`wuvorbis.dll`） | 二进位，与语系无关 | 不需处理 |
