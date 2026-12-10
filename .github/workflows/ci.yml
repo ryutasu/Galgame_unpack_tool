@@ -4,6 +4,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:  # 同一分支有新推送時取消舊的執行
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:

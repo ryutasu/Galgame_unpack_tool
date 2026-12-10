@@ -11,6 +11,7 @@
 三個字型平行建置，約 30 分鐘、每個行程約 1.5GB 記憶體。輸出到 galtl/tools/fonts/。
 
     python packaging/build_rounded_font.py
+    python packaging/build_rounded_font.py --key   # 印出快取鍵（CI 用）
 """
 import hashlib
 import io
@@ -40,6 +41,8 @@ TTC = "ResourceHanRounded-VF.ttc"
 FACES = {"J": 0, "SC": 2, "TC": 3}  # 我們的字尾: TTC 內的序號（J K SC TC HC）
 LOCATION = {"wght": 500, "ROND": 100}
 FAMILY = "GalTL Rounded"
+# 改了會影響輸出字型的程式邏輯（切字、改名、子程式化）時把這個數字加一；只改註解或說明不用動，CI 快取就不會失效
+BUILD_REV = 1
 DEST = Path(__file__).resolve().parent.parent / "galtl" / "tools" / "fonts"
 
 
@@ -212,7 +215,16 @@ def rename(font: TTFont, suffix: str) -> None:
             del font[tag]
 
 
+def cache_key() -> str:
+    """只取會影響輸出的東西：來源與授權檔雜湊、字型序號、座標、名稱、版本、BUILD_REV。"""
+    parts = (BUILD_REV, VERSION, ARCHIVE[1], LICENSE[1], sorted(FACES.items()), sorted(LOCATION.items()), FAMILY)
+    return hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
+
+
 def main() -> int:
+    if "--key" in sys.argv:
+        print(cache_key())
+        return 0
     DEST.mkdir(exist_ok=True)
     (DEST / "OFL-ResourceHanRounded.txt").write_bytes(fetch(*LICENSE))
     with tempfile.TemporaryDirectory() as tmp:

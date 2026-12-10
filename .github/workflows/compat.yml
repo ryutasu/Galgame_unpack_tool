@@ -4,12 +4,20 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
   pull_request:
-    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
+
+concurrency:  # 同一分支有新推送時取消舊的執行
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  font:
+    uses: ./.github/workflows/rounded-font.yml
+
   build:
+    needs: font
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,18 +29,15 @@ jobs:
         run: compat\build.bat
       - name: 下載測試字型（Noto Sans CJK，固定雜湊）
         run: python packaging/fetch_font.py
-      - name: 圓體快取（建一次約 30 分鐘，腳本沒改就沿用）
-        id: rounded
-        uses: actions/cache@v4
+      - name: 取用共用的圓體（rounded-font.yml 建好的快取）
+        uses: actions/cache/restore@v4
         with:
           path: |
             galtl/tools/fonts/GalTLRounded-*.otf
             galtl/tools/fonts/OFL-ResourceHanRounded.txt
-          key: rounded-font-${{ hashFiles('packaging/build_rounded_font.py') }}
+          key: ${{ needs.font.outputs.key }}
+          fail-on-cache-miss: true
       - run: pip install fonttools cffsubr
-      - name: 建置圓體（Resource Han Rounded 切出 Medium，固定雜湊）
-        if: steps.rounded.outputs.cache-hit != 'true'
-        run: python packaging/build_rounded_font.py
       - name: GDI 檢查圓體（家族名、字重 500、三語 0 缺字、筆畫比 Noto Regular 粗）
         run: python compat/test/font_check.py galtl/tools/fonts
       - name: ANSI 測試（系統語系 cp1252，元件須讓每項通過；對照組須失敗）
@@ -49,7 +54,7 @@ jobs:
         with:
           name: galtl-compat-houkago-trial
           path: compat/build/bundle/
-          retention-days: 30
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: galtl-compat-win32
@@ -58,4 +63,4 @@ jobs:
             compat/build/version.dll
             compat/build/galtl_launcher.exe
             compat/README.md
-          retention-days: 30
+          retention-days: 7

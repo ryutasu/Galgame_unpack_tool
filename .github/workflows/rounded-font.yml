@@ -1,0 +1,38 @@
+name: 圓體（共用）
+# 給其他流程呼叫：建一次 GalTL Rounded 並存進快取，之後各流程用 actions/cache/restore 取同一份。
+# 快取鍵只看會影響輸出的東西（build_rounded_font.py --key），改註解或說明不會失效。
+on:
+  workflow_call:
+    outputs:
+      key:
+        description: 圓體快取鍵
+        value: ${{ jobs.font.outputs.key }}
+
+jobs:
+  font:
+    runs-on: windows-latest
+    # 同一分支上兩條流程同時呼叫時排隊：後到的直接拿前一個存好的快取，不重複建（約 30 分鐘）
+    concurrency:
+      group: rounded-font-${{ github.ref }}
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install fonttools cffsubr
+      - id: key
+        shell: bash
+        run: echo "key=rounded-font-$(python packaging/build_rounded_font.py --key)" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            galtl/tools/fonts/GalTLRounded-*.otf
+            galtl/tools/fonts/OFL-ResourceHanRounded.txt
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: 建置圓體（Resource Han Rounded 切出 Medium，固定雜湊；只在快取沒有時）
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: python packaging/build_rounded_font.py
