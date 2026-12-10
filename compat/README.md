@@ -99,7 +99,7 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
   碼頁沒有的字已經變成 `?`：`remember_w2a=1` 記下最近 64 筆「有字轉不出」的轉換（每筆最多 1024 位元組），
   `SetWindowTextA`、`CreateWindowExA`、`InsertMenuItemA`、`SetMenuItemInfoA`、`InsertMenuA`、`MessageBoxA`、`DrawTextA`
   與字型名收到**位元組完全相同**的字串時才改用原本的 Unicode 呼叫 W 版。`redirect_w=1` 讓 `patch.xp3` 依語言轉向。
-  文字檔請搭配引擎選項 `locale_free`（CP932 腳本轉 UTF-16）。
+  文字檔要以引擎選項 `locale_free` 打包（CP932 腳本轉 UTF-16）；引擎類別的 `compat_options` 讓工具在選免轉區輸出時代為開啟並重新打包。
 
 ## 工具端整合
 

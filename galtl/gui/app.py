@@ -1504,8 +1504,29 @@ class MainWindow(QMainWindow):
         if not outs:
             QMessageBox.warning(self, "輸出完整遊戲", "還沒有打包成品（或上次打包失敗），請先按「打包輸出」。")
             return None
+        compat = None
+        if compat_tool.available(cls):  # Windows 版且引擎支援：可輸出不需 Locale Emulator 的版本
+            modes = [COMPAT_MULTI, COMPAT_SINGLE, COMPAT_OFF]
+            choice, ok = QInputDialog.getItem(self, "輸出完整遊戲", COMPAT_HELP, modes, 0, False)
+            if not ok:
+                return None
+            if choice != COMPAT_OFF:
+                compat = {"engine": cls, "lang": p.options.get(LANG_KEY, "zh-Hant"),
+                          "mode": "multi" if choice == COMPAT_MULTI else "single", "font": p.options.get(FONT_KEY, "")}
+        # 免轉區需要的引擎選項（例如 KiriKiri 的 locale_free）：成品不是這樣打包的就代為開啟、輸出前重新打包
+        need = {k: v for k, v in (getattr(cls, "compat_options", {}) if compat else {}).items()
+                if str(p.options.get(k)).lower() != str(v).lower()}
+        if need:
+            if QMessageBox.question(
+                    self, "免轉區需要重新打包",
+                    "免轉區輸出需要開啟引擎選項：" + "、".join(f"{k} = {v}" for k, v in need.items())
+                    + "\n\n要現在開啟，並在輸出前自動重新打包嗎？") != QMessageBox.Yes:
+                return None
+            p.options.update(need)
+            if not self.save():
+                return None
         edited = max(f.stat().st_mtime for f in [p.root / "project.json", *(p.root / "text").glob("*")])
-        if edited > max(f.stat().st_mtime for f in outs) and QMessageBox.question(
+        if not need and edited > max(f.stat().st_mtime for f in outs) and QMessageBox.question(
                 self, "譯文比成品新", "上次打包後譯文或專案設定有修改，成品不是最新的。\n\n仍要用舊的成品輸出嗎？"
                 "（選「否」後請先按「打包輸出」）") != QMessageBox.Yes:
             return None
@@ -1519,15 +1540,6 @@ class MainWindow(QMainWindow):
                 f"{dest}\n裡面已經有檔案。同名檔案會被覆蓋，其他檔案保留不動（不會刪除任何檔案）。\n\n"
                 "建議改選一個空資料夾。仍要輸出到這裡嗎？") != QMessageBox.Yes:
             return None
-        compat = None
-        if compat_tool.available(cls):  # Windows 版且引擎支援：可輸出不需 Locale Emulator 的版本
-            modes = [COMPAT_MULTI, COMPAT_SINGLE, COMPAT_OFF]
-            choice, ok = QInputDialog.getItem(self, "輸出完整遊戲", COMPAT_HELP, modes, 0, False)
-            if not ok:
-                return None
-            if choice != COMPAT_OFF:
-                compat = {"engine": cls, "lang": p.options.get(LANG_KEY, "zh-Hant"),
-                          "mode": "multi" if choice == COMPAT_MULTI else "single", "font": p.options.get(FONT_KEY, "")}
 
         def done(nbytes):
             box = QMessageBox(QMessageBox.Information, "輸出完成",
@@ -1545,7 +1557,9 @@ class MainWindow(QMainWindow):
 
         return self.run_task(
             "輸出完整遊戲",
-            lambda step: export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras, compat), done,
+            lambda step: (need and build(p, step),
+                          export_game(Path(p.game_dir), p.root / "out", dest, exclude, step, cls.out_extras, compat))[1],
+            done,
             cancel_text="取消",
             on_cancel=lambda: QMessageBox.information(
                 self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))
