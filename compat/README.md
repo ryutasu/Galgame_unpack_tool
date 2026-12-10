@@ -10,8 +10,8 @@
 ## 原理
 
 1. **代理 DLL 自動載入**：元件取名 `winmm.dll` 放在遊戲資料夾。四款測試遊戲（BGI、QLIE、KiriKiri）都會載入
-   winmm.dll，Windows 會先找到遊戲資料夾裡這一份。它所有的匯出都是小跳板，啟動時從系統資料夾
-   載入真正的 winmm.dll 取得位址（`gen_proxy.py` 依系統 DLL 產生），所以遊戲的音效計時等功能照常運作。也可以改用 `version.dll`
+   winmm.dll，Windows 會先找到遊戲資料夾裡這一份。它所有的匯出原樣轉送給 `SysWOW64\winmm.dll`
+   （`gen_proxy.py` 依系統 DLL 產生轉送表），所以遊戲的音效計時等功能照常運作。也可以改用 `version.dll`
    版本（QLIE、KiriKiri 會載入）。
 2. **改寫匯入表（IAT）**：載入時把遊戲 exe（以及之後從遊戲資料夾載入的外掛 DLL）匯入的 A 系列函式換成
    自己的版本；`GetProcAddress` 動態取得的也會換。
@@ -81,8 +81,9 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 
 ## 已知限制（原型）
 
+- 只支援 64 位元 Windows（轉送目標是 SysWOW64）。
 - 沒接管：EnumFontsA（KiriKiri 用到）、GetTextMetricsA、CreateProcessA、DT_MODIFYSTRING 回寫、非 BMP 的借字。
 - 寫檔不轉向；萬用字元搜尋只看語言資料夾或原版其中一邊，不合併兩邊的結果。
-- 防毒軟體可能對「以系統 DLL 名稱放在程式旁」的 DLL 起疑。已做的降低措施：如實的檔案資訊（VERSIONINFO 標示 GalTL）、
-  可重現建置、不含 PDB 路徑、不加殼、不用 GLOBALROOT 轉送字串。發行前請用 VirusTotal 掃描，報毒就向該廠商提交誤判
-  （Microsoft：https://www.microsoft.com/en-us/wdsi/filesubmission ，以軟體開發者身分）。
+- 防毒軟體可能誤判這個元件。檔案資訊（VERSIONINFO）如實標示為 GalTL 元件，建置可重現、不含 PDB 路徑、未加殼，
+  原始碼就在本資料夾。發行前請送掃；有誤判就向該廠商提交誤判回報
+  （Microsoft：https://www.microsoft.com/en-us/wdsi/filesubmission ，以軟體開發者身分），必要時使用程式碼簽章。
