@@ -734,3 +734,19 @@ def test_compat_binaries_from_zip(tmp_path, monkeypatch):
     monkeypatch.setattr(_tf, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     assert compat.available(CompatEngine) and (compat.bin_dir() / "winmm.dll").read_bytes() == b"dll"
+
+
+def test_compat_ini_keeps_engine_codepage(tmp_path):
+    """KiriKiri 的 codepage=0（照系統 ACP）不能被工具預設的 932 蓋掉。"""
+    import configparser
+    from galtl.engines.kirikiri.engine import KiriKiriEngine
+    from galtl.tools import compat
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "saimin.exe").write_bytes(b"x")
+    path = compat.write_ini(tmp_path, game, KiriKiriEngine, "zh-Hant", "multi")
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.optionxform = str
+    ini.read(path, encoding="utf-16")
+    assert ini["locale"]["codepage"] == "0" and ini["locale"]["redirect_w"] == "1"
+    assert KiriKiriEngine.compat_proxy == "version.dll"

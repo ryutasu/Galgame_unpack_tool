@@ -107,7 +107,7 @@ KAG 抽取与回写、TLG 预览，成品为 `patch.xp3`。旧的 `decrypt_ks.py
 |---|---|---|
 | 无 BOM 的文字档（`.ks`/`.tjs` 等） | 全部是 mode 1 加密的 UTF-16，没有 CP932 脚本（只有防解包占位 `.txt`） | 能：`locale_free` 把 CP932 文字档转成 UTF-16LE+BOM 放进 patch |
 | 字型名（`CreateFontIndirectA`） | `userFace` 是日文字型名，简繁系统多半没有 | 能：`locale_free` 预设改成英文名 `Microsoft JhengHei`／`Microsoft YaHei`（Windows 10 起各语系内建），或用 `font_name` 指定；字型名请用 ASCII |
-| 视窗标题、选单、`System.inform` 对话框（`SetWindowTextA`、`InsertMenuItemA`、`MessageBoxA`） | 日文字串，在简中、繁中、日文三种码页都编得出 | 部分：译文要选三种码页（936/950/932）都有的字，否则显示 `?`；完整解决需要相容 DLL |
+| 视窗标题、选单、`System.inform` 对话框（`SetWindowTextA`、`InsertMenuItemA`、`MessageBoxA`） | 日文字串，在简中、繁中、日文三种码页都编得出 | 部分：只靠资料时译文要选三种码页（936/950/932）都有的字，否则显示 `?`；用免转区元件（`compat/`，`remember_w2a`）可完整显示 |
 | 存档路径（`CreateDirectoryA`；`我的文件\<maker>\<标题>`） | 作品名的汉字三种码页都有 | 能：不要翻译 `APP_TITLE`／存档资料夹名 |
-| 安装路径（`GetModuleFileNameA`） | 游戏目录名含系统码页没有的字时会读不到封包 | 不能：请放纯 ASCII 路径，或用相容 DLL |
+| 安装路径（`GetModuleFileNameA`） | 游戏目录名含系统码页没有的字时会读不到封包 | 不能：请放纯 ASCII 路径，或用免转区元件（回传 8.3 短档名） |
 | plugin（`extrans.dll`、`wuvorbis.dll`） | 二进位，与语系无关 | 不需处理 |

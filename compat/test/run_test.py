@@ -2,8 +2,10 @@
 
     python run_test.py <ansi_test.exe> <相容元件 dll> <字型檔> [--as winmm.dll] [--wine]
     python run_test.py <ansi_test.exe> <version.dll> <字型檔> --as version.dll --qlie
+    python run_test.py <ansi_test.exe> <version.dll> <字型檔> --as version.dll --kirikiri
 
 --qlie：ini 用 QLIE 引擎的 compat_ini（不接管碼頁、路徑照 ACP），檢查 QLIE 的封包轉向與逐字畫字。
+--kirikiri：ini 用 KiriKiri 引擎的 compat_ini（一律照 ACP、W->A 紀錄、W 版轉向），檢查標題、選單、字型名與 patch.xp3 轉向。
 
 資料夾名稱含日文（ゲーム），內含 galtl_locale.ini（UTF-16）、lang\\zh-Hant\\ 轉向檔與借字表、fonts\\。
 先跑一次有元件的版本（全部要過），再跑一次沒有元件的對照組（必須失敗）。
@@ -36,20 +38,31 @@ dirs=UserData
 """
 
 
-def qlie_ini() -> str:
+def engine_ini(name: str) -> str:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from galtl.engines.qlie.engine import QlieEngine
+    if name == "qlie":
+        from galtl.engines.qlie.engine import QlieEngine as cls
+    else:
+        from galtl.engines.kirikiri.engine import KiriKiriEngine as cls
     ini = configparser.ConfigParser(interpolation=None)
     ini.optionxform = str
-    ini.read_dict({**QlieEngine.compat_ini, "fonts": {"ＭＳ ゴシック": "Noto Sans CJK TC"}})
-    ini["locale"].update({"codepage": "932", "lang": "zh-Hant", "log": "1"})
+    ini.read_dict({**cls.compat_ini, "fonts": {"ＭＳ ゴシック": "Noto Sans CJK TC"}})
+    ini["locale"].update({"lang": "zh-Hant", "log": "1"})
+    ini["locale"].setdefault("codepage", "932")
     buf = io.StringIO()
     ini.write(buf, space_around_delimiters=False)
     return buf.getvalue()
 
 
+def layout_kirikiri(game: Path) -> None:
+    (game / "galtl_locale.ini").write_text(engine_ini("kirikiri"), encoding="utf-16")
+    (game / "patch.xp3").write_bytes(b"ja")
+    (game / "lang" / "zh-Hant" / "patch.xp3").write_bytes(b"zh")
+    (game / "lang" / "zh-Hant" / "only_zh.xp3").write_bytes(b"zh")
+
+
 def layout_qlie(game: Path) -> None:
-    (game / "galtl_locale.ini").write_text(qlie_ini(), encoding="utf-16")
+    (game / "galtl_locale.ini").write_text(engine_ini("qlie"), encoding="utf-16")
     (game / "café.txt").write_bytes(b"acp")
     for d in (game / "GameData", game / "lang" / "zh-Hant" / "GameData"):
         d.mkdir(parents=True, exist_ok=True)
@@ -94,13 +107,16 @@ def main() -> int:
     ap.add_argument("--as", dest="dll_as", default="winmm.dll")
     ap.add_argument("--wine", action="store_true")
     ap.add_argument("--qlie", action="store_true")
+    ap.add_argument("--kirikiri", action="store_true")
     a = ap.parse_args()
-    args = ["qlie"] if a.qlie else []
+    args = ["qlie"] if a.qlie else ["kirikiri"] if a.kirikiri else []
     with tempfile.TemporaryDirectory() as t:
         games = [layout(Path(t) / k, a.exe, dll, a.dll_as, a.font) for k, dll in (("on", a.dll), ("off", None))]
-        if a.qlie:
-            for g in games:
+        for g in games:
+            if a.qlie:
                 layout_qlie(g)
+            elif a.kirikiri:
+                layout_kirikiri(g)
         print("== with compat dll ==")
         rc = run(games[0], a.exe.name, a.wine, args)
         print("== control: without compat dll (must fail) ==")

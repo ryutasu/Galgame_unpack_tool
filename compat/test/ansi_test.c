@@ -122,6 +122,119 @@ static int qlie_main(void)
     return failures;
 }
 
+/* KiriKiri 模式（run_test.py --kirikiri）：元件以 version.dll 載入，codepage=0（一律照系統 ACP），
+ * remember_w2a=1、redirect_w=1。模仿 KiriKiri：內部字串是 Unicode，用系統 ACP 轉成 ANSI 後才呼叫 A 版 UI 函式。 */
+#define W_TITLE L"\x7e41\x9ad4\x6a19\x984c"                                /* 繁體標題 */
+#define W_GOTHIC L"\xff2d\xff33 \x30b4\x30b7\x30c3\x30af"                 /* ＭＳ ゴシック */
+static int enum_noto;
+static int CALLBACK on_noto(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
+{
+    (void)tm; (void)type; (void)lp;
+    if (!strcmp(lf->lfFaceName, "Noto Sans CJK TC")) enum_noto = 1;
+    return 1;
+}
+
+static int kirikiri_main(void)
+{
+    char a[64], q[64], buf[MAX_PATH * 2];
+    WCHAR wbuf[64];
+    DWORD dummy;
+    HWND hw;
+    HMENU menu;
+    HANDLE h;
+    HDC dc;
+    HFONT font;
+    WIN32_FIND_DATAW fdw;
+    check(GetFileVersionInfoSizeA("kernel32.dll", &dummy) > 0, "version.dll forwarding (GetFileVersionInfoSizeA)");
+    check(GetACP() != 932, "GetACP left to the system");
+    GetModuleFileNameA(NULL, buf, sizeof buf);
+    h = CreateFileA(buf, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    check(h != INVALID_HANDLE_VALUE, "GetModuleFileNameA path reopens (ACP or 8.3)");
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+
+    /* 引擎把標題轉成系統 ACP：cp1252 轉不出，變成 ???? */
+    WideCharToMultiByte(CP_ACP, 0, W_TITLE, -1, a, sizeof a, NULL, NULL);
+    hw = CreateWindowExA(0, "STATIC", a, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    InternalGetWindowText(hw, wbuf, 64);
+    check(!lstrcmpW(wbuf, W_TITLE), "CreateWindowExA title restored from W->A record");
+    SetWindowTextA(hw, "x");
+    SetWindowTextA(hw, a);
+    InternalGetWindowText(hw, wbuf, 64);
+    check(!lstrcmpW(wbuf, W_TITLE), "SetWindowTextA title restored");
+    lstrcpyA(q, a);
+    q[lstrlenA(q) - 1] = 0;  /* 少一個 ? ：不是同一個字串，不可以換 */
+    SetWindowTextA(hw, q);
+    InternalGetWindowText(hw, wbuf, 64);
+    check(!lstrcmpW(wbuf, L"???"), "only exact byte matches are replaced");
+    DestroyWindow(hw);
+
+    menu = CreatePopupMenu();
+    {
+        MENUITEMINFOA mi;
+        ZeroMemory(&mi, sizeof mi);
+        mi.cbSize = sizeof mi;
+        mi.fMask = MIIM_STRING | MIIM_ID;
+        mi.wID = 1;
+        mi.dwTypeData = a;
+        InsertMenuItemA(menu, 0, TRUE, &mi);
+        GetMenuStringW(menu, 1, wbuf, 64, MF_BYCOMMAND);
+        check(!lstrcmpW(wbuf, W_TITLE), "InsertMenuItemA item restored");
+        mi.fMask = MIIM_STRING;
+        mi.dwTypeData = "plain";
+        SetMenuItemInfoA(menu, 1, FALSE, &mi);
+        GetMenuStringW(menu, 1, wbuf, 64, MF_BYCOMMAND);
+        check(!lstrcmpW(wbuf, L"plain"), "SetMenuItemInfoA plain text untouched");
+        mi.dwTypeData = a;
+        SetMenuItemInfoA(menu, 1, FALSE, &mi);
+        GetMenuStringW(menu, 1, wbuf, 64, MF_BYCOMMAND);
+        check(!lstrcmpW(wbuf, W_TITLE), "SetMenuItemInfoA item restored");
+    }
+    InsertMenuA(menu, 1, MF_BYPOSITION | MF_STRING, 2, a);
+    GetMenuStringW(menu, 2, wbuf, 64, MF_BYCOMMAND);
+    check(!lstrcmpW(wbuf, W_TITLE), "InsertMenuA item restored");
+    DestroyMenu(menu);
+
+    /* 字型名：引擎用 ACP 轉日文名稱（轉不出），元件依紀錄還原後再照 [fonts] 換 */
+    dc = CreateCompatibleDC(NULL);
+    {
+        LOGFONTA lf;
+        ZeroMemory(&lf, sizeof lf);
+        lf.lfHeight = 24;
+        lf.lfCharSet = DEFAULT_CHARSET;
+        WideCharToMultiByte(CP_ACP, 0, W_GOTHIC, -1, lf.lfFaceName, LF_FACESIZE, NULL, NULL);
+        font = CreateFontIndirectA(&lf);
+    }
+    SelectObject(dc, font);
+    GetTextFaceW(dc, 64, wbuf);
+    check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "CreateFontIndirectA lossy face restored and mapped");
+    {
+        RECT r1 = {0, 0, 1000, 100}, r2 = {0, 0, 1000, 100};
+        DrawTextA(dc, a, -1, &r1, DT_CALCRECT | DT_SINGLELINE);
+        DrawTextW(dc, W_TITLE, -1, &r2, DT_CALCRECT | DT_SINGLELINE);
+        check(r1.right == r2.right && r1.right > 0, "DrawTextA draws the restored text");
+    }
+    enum_noto = 0;
+    EnumFontsA(dc, "Noto Sans CJK TC", on_noto, 0);
+    check(enum_noto, "EnumFontsA lists the private font");
+
+    /* W 版開檔轉向（KiriKiri 以 GetProcAddress 取 CreateFileW 開 patch.xp3） */
+    {
+        typedef HANDLE(WINAPI * cfw_t)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+        cfw_t cfw = (cfw_t)GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateFileW");
+        DWORD got = 0;
+        buf[0] = 0;
+        h = cfw(L"patch.xp3", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) { ReadFile(h, buf, 8, &got, NULL); buf[got] = 0; CloseHandle(h); }
+        check(!strcmp(buf, "zh"), "CreateFileW (GetProcAddress) redirects patch.xp3");
+    }
+    check(GetFileAttributesW(L"only_zh.xp3") != INVALID_FILE_ATTRIBUTES, "GetFileAttributesW sees language file");
+    h = FindFirstFileW(L"only_zh.xp3", &fdw);
+    check(h != INVALID_HANDLE_VALUE, "FindFirstFileW sees language file");
+    if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    printf("%d failure(s)\n", failures);
+    return failures;
+}
+
 int main(int argc, char **argv)
 {
     char buf[MAX_PATH * 2];
@@ -136,6 +249,7 @@ int main(int argc, char **argv)
     int found;
 
     if (argc > 1 && !strcmp(argv[1], "qlie")) return qlie_main();
+    if (argc > 1 && !strcmp(argv[1], "kirikiri")) return kirikiri_main();
 #ifdef LOCAL_INJECT  /* 本機用 mingw/wine 驗證時沒有代理轉送，改成直接載入 */
     LoadLibraryA("galtl_locale.dll");
 #endif

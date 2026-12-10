@@ -45,6 +45,10 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --qlie
+      - name: ANSI 測試・KiriKiri 模式（version.dll 代理、照系統 ACP、W->A 紀錄、W 版轉向）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --kirikiri
       - name: 相容元件包成 galtl/tools/compat_bin.zip（PyInstaller 不分析 zip 內的 DLL）
         run: >
           python -c "import zipfile;z=zipfile.ZipFile('galtl/tools/compat_bin.zip','w',zipfile.ZIP_DEFLATED);

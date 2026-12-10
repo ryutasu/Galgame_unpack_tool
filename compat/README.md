@@ -52,11 +52,13 @@
 
 ```ini
 [locale]
-codepage=932          ; 遊戲原本假設的編碼
+codepage=932          ; 遊戲原本假設的編碼；0 = 一律照系統 ACP
 lcid=1041             ; 回報的語系（0x0411 日文）
 lang=zh-Hant          ; 沒經過啟動檔時的預設語言；留空 = 不轉向
 skip=                 ; 不接管的函式，逗號分隔（QLIE 的設定見下方「各引擎」）
 path_codepage=932     ; 路徑用的編碼（預設同 codepage）；0 = 系統 ACP
+remember_w2a=0        ; 1 = 記下 WideCharToMultiByte 轉不出的字串，標題／選單／訊息框／DrawTextA／字型名收到完全相同的位元組時改用原本的 Unicode（KiriKiri）
+redirect_w=0          ; 1 = CreateFileW／FindFirstFileW／GetFileAttributesW 也依語言轉向（KiriKiri 的 patch.xp3）
 log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、轉向、字型載入紀錄）
 
 font_weight=-1        ; 強制字重（400 一般、500 中等、700 粗體）；-1 = 照遊戲要求。字型檔沒有該字重時 Windows 只會模擬粗體
@@ -92,10 +94,16 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
   `path_codepage=0` 讓路徑照系統 ACP 解讀（ACP 表示不了的路徑回報 8.3 短檔名）。字型名與畫字仍照 932：
   `CreateFontIndirectA` 換字型、逐字的 `ExtTextOutA`／`GetTextExtentPoint32A` 轉 W 版並把借用字換回原字。
   封包 `GameData\data<N>.pack` 依語言轉向 `lang\<語言>\GameData\`，存檔 `[save] dirs=SaveData`。
+- **KiriKiri**（催眠日記）：`version.dll`。引擎內部字串是 Unicode，繪字與開檔走 W 版（GetProcAddress 動態取得），
+  所以 `codepage=0` 一律照系統 ACP、不接管碼頁與語系。UI 字串是引擎先用系統 ACP 轉成 ANSI 再呼叫 A 版函式，
+  碼頁沒有的字已經變成 `?`：`remember_w2a=1` 記下最近 64 筆「有字轉不出」的轉換（每筆最多 1024 位元組），
+  `SetWindowTextA`、`CreateWindowExA`、`InsertMenuItemA`、`SetMenuItemInfoA`、`InsertMenuA`、`MessageBoxA`、`DrawTextA`
+  與字型名收到**位元組完全相同**的字串時才改用原本的 Unicode 呼叫 W 版。`redirect_w=1` 讓 `patch.xp3` 依語言轉向。
+  文字檔請搭配引擎選項 `locale_free`（CP932 腳本轉 UTF-16）。
 
 ## 工具端整合
 
-Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
+Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE、KiriKiri）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
 免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建圓體 GalTL Rounded）。
 字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
 MS Gothic 屬於 Windows 的「日文補充字型」，只有加了日文語言的 Windows 才有，繁中、簡中 Windows 預設沒有，

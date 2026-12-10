@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, galtl/engines/kirikiri/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
   pull_request:
-    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
+    paths: [compat/**, packaging/build_rounded_font.py, galtl/engines/qlie/engine.py, galtl/engines/kirikiri/engine.py, .github/workflows/compat.yml, .github/workflows/rounded-font.yml]
 
 concurrency:  # 同一分支有新推送時取消舊的執行
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -48,6 +48,10 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --qlie
+      - name: ANSI 測試・KiriKiri 模式（version.dll 代理、照系統 ACP、W->A 紀錄、W 版轉向）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --kirikiri
       - name: 組出放課後 1 試用包
         run: python compat/make_bundle.py compat/build galtl/tools/fonts compat/build/bundle
       - uses: actions/upload-artifact@v4

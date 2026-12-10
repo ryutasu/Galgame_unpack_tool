@@ -100,13 +100,15 @@ def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_nam
     ini.optionxform = str  # 保留大小寫：字型名是鍵
     if path.is_file():
         ini.read(path, encoding="utf-16")
-    values = {"locale": {"codepage": "932", "lang": lang if mode == "single" else ""},
+    engine_ini = getattr(engine_cls, "compat_ini", {})
+    values = {"locale": {"codepage": engine_ini.get("locale", {}).get("codepage", "932"),
+                         "lang": lang if mode == "single" else ""},
               "launcher": {"exe": main_exe(game).name},
               # 日文盡量比照原版：原字型（如 MS Gothic）這台電腦有就照用，沒有（繁中、簡中 Windows 預設沒有）才換圓體
               f"fonts.{lang}": {"*": font_name} if font_name else
               {"?" if lang == "ja" else "*": default_font(lang)},
               **({"fonts.ja": {"?": default_font("ja")}} if mode == "multi" and lang != "ja" else {})}
-    for sec, kv in [*getattr(engine_cls, "compat_ini", {}).items(), *values.items()]:
+    for sec, kv in [*engine_ini.items(), *values.items()]:
         if sec.startswith("fonts.") and ini.has_section(sec):
             ini.remove_section(sec)  # 字型整段重寫：舊的 * 留著會蓋過 ?
         if not ini.has_section(sec):

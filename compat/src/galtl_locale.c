@@ -30,6 +30,14 @@ static WCHAR *g_charmap;           /* 65536 項：借用字 -> 真正的字；NU
 static WCHAR *g_fontmap;           /* GetPrivateProfileSectionW 的 "原名=新名\0...\0\0" */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
 static int g_weight = -1, g_quality = -1; /* 字重、平滑方式；-1 = 照遊戲要求 */
+
+/* [locale] remember_w2a=1（KiriKiri）：引擎先把 Unicode 用系統 ACP 轉成 ANSI 再呼叫 A 版 UI 函式，
+ * 碼頁沒有的字已經變成 ?。這裡記下最近幾筆「有字轉不出」的轉換結果，UI 函式收到位元組完全相同的字串時改用原本的 Unicode。 */
+#define MEMO_N 64
+#define MEMO_MAX 1024  /* 只記這個長度以內的字串（UI 字串都很短） */
+static struct memo { char *a; int an; WCHAR *w; int wn; } g_memo[MEMO_N];
+static int g_memo_next, g_memo_on;
+static CRITICAL_SECTION g_memo_cs;
 static WCHAR g_savedirs[256];      /* [save] dirs=：依語言分開的存檔資料夾，逗號分隔 */
 
 /* ---------- 小工具 ---------- */
@@ -348,8 +356,8 @@ static LCID map_lcid(LCID l)
             l == GetUserDefaultLCID() || l == GetSystemDefaultLCID()) ? g_lcid : l;
 }
 
-static UINT WINAPI h_GetACP(void) { return g_cp; }
-static UINT WINAPI h_GetOEMCP(void) { return g_cp; }
+static UINT WINAPI h_GetACP(void) { return g_cp ? g_cp : GetACP(); }  /* codepage=0：照系統 */
+static UINT WINAPI h_GetOEMCP(void) { return g_cp ? g_cp : GetOEMCP(); }
 static BOOL WINAPI h_GetCPInfo(UINT cp, LPCPINFO i) { return GetCPInfo(map_cp(cp), i); }
 static BOOL WINAPI h_IsDBCSLeadByte(BYTE b) { return IsDBCSLeadByteEx(g_cp, b); }
 static LANGID WINAPI h_GetLangID(void) { return LANGIDFROMLCID(g_lcid); }
@@ -360,11 +368,68 @@ static int WINAPI h_MultiByteToWideChar(UINT cp, DWORD f, LPCCH s, int n, LPWSTR
     return MultiByteToWideChar(map_cp(cp), f, s, n, w, wn);
 }
 
+static void memo_put(const char *a, int an, LPCWCH w, int wn)
+{
+    struct memo *m;
+    if (an <= 0 || an > MEMO_MAX) return;
+    if (wn < 0) wn = lstrlenW(w) + 1;
+    while (an > 0 && !a[an - 1]) an--;  /* 結尾的 0 不算：查表時用字串本身比對 */
+    while (wn > 0 && !w[wn - 1]) wn--;
+    if (!an) return;
+    EnterCriticalSection(&g_memo_cs);
+    m = &g_memo[g_memo_next];
+    g_memo_next = (g_memo_next + 1) % MEMO_N;
+    xfree(m->a);
+    xfree(m->w);
+    m->a = xalloc(an);
+    m->w = xalloc((wn + 1) * sizeof(WCHAR));
+    if (m->a && m->w) {
+        CopyMemory(m->a, a, an);
+        CopyMemory(m->w, w, wn * sizeof(WCHAR));
+        m->w[wn] = 0;
+        m->an = an;
+        m->wn = wn;
+    } else {
+        xfree(m->a); xfree(m->w);
+        m->a = NULL; m->w = NULL; m->an = 0;
+    }
+    LeaveCriticalSection(&g_memo_cs);
+}
+
+/* 位元組完全相同（長度也相同）才回傳原本的 Unicode（新配置的副本），否則 NULL。最新的紀錄優先。 */
+static WCHAR *memo_get(LPCSTR a, int an, int *wn)
+{
+    int i, k;
+    WCHAR *r = NULL;
+    if (!g_memo_on || !a) return NULL;
+    if (an < 0) an = lstrlenA(a);
+    EnterCriticalSection(&g_memo_cs);
+    for (i = 1; i <= MEMO_N && !r; i++) {
+        struct memo *m = &g_memo[(g_memo_next - i + MEMO_N) % MEMO_N];
+        if (!m->a || m->an != an || memcmp(m->a, a, an)) continue;
+        r = xalloc((m->wn + 1) * sizeof(WCHAR));
+        if (r) {
+            for (k = 0; k <= m->wn; k++) r[k] = m->w[k];
+            if (wn) *wn = m->wn;
+        }
+    }
+    LeaveCriticalSection(&g_memo_cs);
+    return r;
+}
+
 static int WINAPI h_WideCharToMultiByte(UINT cp, DWORD f, LPCWCH w, int wn, LPSTR s, int n, LPCCH d, LPBOOL u)
 {
+    BOOL lossy = FALSE;
+    int r;
+    UINT orig = cp;
     cp = map_cp(cp);
     if (cp == CP_UTF8 || cp == CP_UTF7) return WideCharToMultiByte(cp, f, w, wn, s, n, NULL, NULL);
-    return WideCharToMultiByte(cp, f, w, wn, s, n, d, u);
+    if (!g_memo_on || !s || !n || (orig != CP_ACP && orig != CP_THREAD_ACP))
+        return WideCharToMultiByte(cp, f, w, wn, s, n, d, u);
+    r = WideCharToMultiByte(cp, f, w, wn, s, n, d, u ? u : &lossy);
+    if (u) lossy = *u;
+    if (r > 0 && lossy) memo_put(s, r, w, wn);
+    return r;
 }
 
 static int WINAPI h_GetLocaleInfoA(LCID l, LCTYPE t, LPSTR out, int cap)
@@ -395,6 +460,27 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURI
     h = CreateFileW(p, acc, share, sa, disp, flags, tmpl);
     xfree(w);
     return h;
+}
+
+/* W 版開檔（KiriKiri 以 GetProcAddress 取得）：只做語言轉向，[locale] redirect_w=1 時才接管 */
+static HANDLE WINAPI h_CreateFileW(LPCWSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
+                                  DWORD disp, DWORD flags, HANDLE tmpl)
+{
+    WCHAR buf[MAX_PATH];
+    BOOL write = (acc & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
+    return CreateFileW(map_path(name, buf, write), acc, share, sa, disp, flags, tmpl);
+}
+
+static HANDLE WINAPI h_FindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW fd)
+{
+    WCHAR buf[MAX_PATH];
+    return FindFirstFileW(map_path(name, buf, FALSE), fd);
+}
+
+static DWORD WINAPI h_GetFileAttributesW(LPCWSTR name)
+{
+    WCHAR buf[MAX_PATH];
+    return GetFileAttributesW(map_path(name, buf, FALSE));
 }
 
 static void fd_w2a(const WIN32_FIND_DATAW *w, LPWIN32_FIND_DATAA a)
@@ -574,9 +660,16 @@ static HMODULE WINAPI h_LoadLibraryA(LPCSTR n) { return h_LoadLibraryExA(n, NULL
 
 /* ---------- 視窗 ---------- */
 
+/* UI 字串轉 UTF-16：先查 remember_w2a 的紀錄，沒有才照 codepage 轉 */
+static WCHAR *ui_w(LPCSTR s, int n, int *wn)
+{
+    WCHAR *w = memo_get(s, n, wn);
+    return w ? w : a2w(s, n, wn);
+}
+
 static void set_text_w(HWND h, LPCSTR s)
 {
-    WCHAR *w = a2w(s, -1, NULL);
+    WCHAR *w = ui_w(s, -1, NULL);
     /* 直接交給 DefWindowProcW：繞過 ANSI 視窗程序用系統語系轉換造成的亂碼 */
     if (w) DefWindowProcW(h, WM_SETTEXT, 0, (LPARAM)w);
     xfree(w);
@@ -607,10 +700,45 @@ static BOOL WINAPI h_SetDlgItemTextA(HWND d, int id, LPCSTR s)
 
 static int WINAPI h_MessageBoxA(HWND h, LPCSTR text, LPCSTR cap, UINT t)
 {
-    WCHAR *a = a2w(text, -1, NULL), *b = a2w(cap, -1, NULL);
+    WCHAR *a = ui_w(text, -1, NULL), *b = ui_w(cap, -1, NULL);
     int r = MessageBoxW(h, a, b, t);
     xfree(a);
     xfree(b);
+    return r;
+}
+
+/* 選單：字串項目改走 W 版（MENUITEMINFOA 與 W 版的欄位配置相同，只有 dwTypeData 的字串型別不同） */
+static BOOL menu_call(HMENU m, UINT item, BOOL bypos, LPCMENUITEMINFOA mi, BOOL set)
+{
+    MENUITEMINFOW w;
+    WCHAR *t = NULL;
+    BOOL r;
+    if (!mi || mi->cbSize < sizeof(MENUITEMINFOA) || !mi->dwTypeData ||
+        !((mi->fMask & MIIM_STRING) || ((mi->fMask & MIIM_TYPE) && !(mi->fType & (MFT_BITMAP | MFT_SEPARATOR | MFT_OWNERDRAW)))))
+        return set ? SetMenuItemInfoA(m, item, bypos, mi) : InsertMenuItemA(m, item, bypos, mi);
+    CopyMemory(&w, mi, sizeof w);
+    w.cbSize = sizeof w;
+    t = ui_w(mi->dwTypeData, -1, NULL);
+    if (!t) return set ? SetMenuItemInfoA(m, item, bypos, mi) : InsertMenuItemA(m, item, bypos, mi);
+    w.dwTypeData = t;
+    w.cch = lstrlenW(t);
+    r = set ? SetMenuItemInfoW(m, item, bypos, &w) : InsertMenuItemW(m, item, bypos, &w);
+    xfree(t);
+    return r;
+}
+
+static BOOL WINAPI h_InsertMenuItemA(HMENU m, UINT item, BOOL bypos, LPCMENUITEMINFOA mi) { return menu_call(m, item, bypos, mi, FALSE); }
+static BOOL WINAPI h_SetMenuItemInfoA(HMENU m, UINT item, BOOL bypos, LPCMENUITEMINFOA mi) { return menu_call(m, item, bypos, mi, TRUE); }
+
+static BOOL WINAPI h_InsertMenuA(HMENU m, UINT pos, UINT fl, UINT_PTR id, LPCSTR s)
+{
+    WCHAR *w;
+    BOOL r;
+    if ((fl & (MF_BITMAP | MF_OWNERDRAW | MF_SEPARATOR)) || !s || !HIWORD(s)) return InsertMenuA(m, pos, fl, id, s);
+    w = ui_w(s, -1, NULL);
+    if (!w) return InsertMenuA(m, pos, fl, id, s);
+    r = InsertMenuW(m, pos, fl, id, w);
+    xfree(w);
     return r;
 }
 
@@ -620,7 +748,11 @@ static void lf_a2w(const LOGFONTA *a, LOGFONTW *w, BOOL *mapped)
 {
     CopyMemory(w, a, FIELD_OFFSET(LOGFONTA, lfFaceName));
     w->lfFaceName[0] = 0;
-    MultiByteToWideChar(g_cp, 0, a->lfFaceName, -1, w->lfFaceName, LF_FACESIZE);
+    {
+        WCHAR *m = memo_get(a->lfFaceName, -1, NULL);  /* KiriKiri：字型名在系統碼頁轉不出時用原本的名稱 */
+        if (m) { lstrcpynW(w->lfFaceName, m, LF_FACESIZE); xfree(m); }
+        else MultiByteToWideChar(g_cp, 0, a->lfFaceName, -1, w->lfFaceName, LF_FACESIZE);
+    }
     w->lfFaceName[LF_FACESIZE - 1] = 0;
     *mapped = map_font(w->lfFaceName);
     if (g_weight >= 0) w->lfWeight = g_weight;
@@ -734,6 +866,16 @@ static int WINAPI h_EnumFontFamiliesExA(HDC dc, LPLOGFONTA lf, FONTENUMPROCA pro
     return EnumFontFamiliesExW(dc, &w, enum_thunk, (LPARAM)&c, fl);
 }
 
+/* EnumFontsA（KiriKiri 列字型）：改走 EnumFontFamiliesExW，名稱照 codepage 轉回；私有載入的字型也會列出 */
+static int WINAPI h_EnumFontsA(HDC dc, LPCSTR face, FONTENUMPROCA proc, LPARAM lp)
+{
+    LOGFONTA lf;
+    ZeroMemory(&lf, sizeof lf);
+    lf.lfCharSet = DEFAULT_CHARSET;
+    if (face) lstrcpynA(lf.lfFaceName, face, LF_FACESIZE);
+    return h_EnumFontFamiliesExA(dc, &lf, proc, lp, 0);
+}
+
 /* ---------- 畫字 ---------- */
 
 static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR s, int n)
@@ -793,8 +935,9 @@ static BOOL WINAPI h_ExtTextOutA(HDC dc, int x, int y, UINT o, const RECT *rc, L
 static int WINAPI h_DrawTextA(HDC dc, LPCSTR s, int n, LPRECT rc, UINT fmt)
 {
     int wn, r;
-    WCHAR *w = text_w(s, n, &wn);
+    WCHAR *w = ui_w(s, n, &wn);
     if (!w) return DrawTextA(dc, s, n, rc, fmt);
+    apply_charmap(w, wn);
     /* shortcut: 不支援 DT_MODIFYSTRING 回寫，遇到需要回寫的遊戲再補 */
     r = DrawTextW(dc, w, wn, rc, fmt & ~DT_MODIFYSTRING);
     xfree(w);
@@ -856,6 +999,9 @@ static struct hook {
     H("kernel32.dll", GetThreadLocale, h_GetLCID),
     H("kernel32.dll", GetLocaleInfoA, h_GetLocaleInfoA),
     H("kernel32.dll", CreateFileA, h_CreateFileA),
+    H("kernel32.dll", CreateFileW, h_CreateFileW),
+    H("kernel32.dll", FindFirstFileW, h_FindFirstFileW),
+    H("kernel32.dll", GetFileAttributesW, h_GetFileAttributesW),
     H("kernel32.dll", FindFirstFileA, h_FindFirstFileA),
     H("kernel32.dll", FindNextFileA, h_FindNextFileA),
     H("kernel32.dll", GetFileAttributesA, h_GetFileAttributesA),
@@ -878,12 +1024,16 @@ static struct hook {
     H("user32.dll", SetWindowTextA, h_SetWindowTextA),
     H("user32.dll", SetDlgItemTextA, h_SetDlgItemTextA),
     H("user32.dll", MessageBoxA, h_MessageBoxA),
+    H("user32.dll", InsertMenuItemA, h_InsertMenuItemA),
+    H("user32.dll", SetMenuItemInfoA, h_SetMenuItemInfoA),
+    H("user32.dll", InsertMenuA, h_InsertMenuA),
     H("user32.dll", DrawTextA, h_DrawTextA),
     H("gdi32.dll", CreateFontA, h_CreateFontA),
     H("gdi32.dll", CreateFontIndirectA, h_CreateFontIndirectA),
     H("gdi32.dll", AddFontResourceA, h_AddFontResourceA),
     H("gdi32.dll", RemoveFontResourceA, h_RemoveFontResourceA),
     H("gdi32.dll", EnumFontFamiliesExA, h_EnumFontFamiliesExA),
+    H("gdi32.dll", EnumFontsA, h_EnumFontsA),
     H("gdi32.dll", TextOutA, h_TextOutA),
     H("gdi32.dll", TextOutW, h_TextOutW),
     H("gdi32.dll", ExtTextOutA, h_ExtTextOutA),
@@ -972,6 +1122,13 @@ static void disable_hooks(void)
         for (i = 0; i < NHOOKS; i++)
             if (!lstrcmpiA(HOOKS[i].name, name)) { HOOKS[i].hook = NULL; logw(L"skip %s", p); }
     }
+    /* W 版開檔接管預設關閉：一般遊戲走 A 版，W 版多半是系統元件自己在用 */
+    if (!GetPrivateProfileIntW(L"locale", L"redirect_w", 0, g_ini))
+        for (i = 0; i < NHOOKS; i++)
+            if (HOOKS[i].hook == (void *)h_CreateFileW || HOOKS[i].hook == (void *)h_FindFirstFileW ||
+                HOOKS[i].hook == (void *)h_GetFileAttributesW)
+                HOOKS[i].hook = NULL;
+    g_memo_on = GetPrivateProfileIntW(L"locale", L"remember_w2a", 0, g_ini);
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
@@ -981,6 +1138,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     g_self = inst;
     DisableThreadLibraryCalls(inst);
+    InitializeCriticalSection(&g_memo_cs);
     for (i = 0; i < NHOOKS; i++)
         HOOKS[i].real = (void *)GetProcAddress(GetModuleHandleA(HOOKS[i].dll), HOOKS[i].name);
     load_config();
