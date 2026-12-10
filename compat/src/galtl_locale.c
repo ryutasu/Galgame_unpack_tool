@@ -15,6 +15,8 @@
 #include <stdarg.h>
 
 #define CFG_NAME L"galtl_locale.ini"
+/* 遊戲資料夾（≤ MAX_PATH）再接 lang\<語言>\ 與檔名用的緩衝區：留足空間，組路徑不會越界 */
+#define PATHBUF (MAX_PATH * 2 + 128)
 
 static HMODULE g_self;
 static UINT g_cp = 932;
@@ -22,7 +24,7 @@ static LCID g_lcid = 0x0411;
 static WCHAR g_dir[MAX_PATH];      /* 遊戲資料夾，結尾有 '\' */
 static int g_dirlen;
 static WCHAR g_lang[64];           /* 空字串 = 不轉向 */
-static WCHAR g_ini[MAX_PATH];
+static WCHAR g_ini[PATHBUF];
 static WCHAR *g_charmap;           /* 65536 項：借用字 -> 真正的字；NULL = 無對照 */
 static WCHAR *g_fontmap;           /* GetPrivateProfileSectionW 的 "原名=新名\0...\0\0" */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
@@ -31,8 +33,8 @@ static HANDLE g_log = INVALID_HANDLE_VALUE;
 
 static void logw(const WCHAR *fmt, ...)
 {
-    WCHAR buf[1024];
-    char out[3072];
+    WCHAR buf[1024 + 2];  /* wvsprintfW 最多寫 1024 字（含結尾），再接 "\r\n" */
+    char out[(1024 + 2) * 3];
     DWORD n;
     va_list ap;
     if (g_log == INVALID_HANDLE_VALUE) return;
@@ -140,7 +142,7 @@ static void load_charmap_file(const WCHAR *path)
 
 static void load_config(void)
 {
-    WCHAR p[MAX_PATH];
+    WCHAR p[PATHBUF];
     int n;
     n = GetModuleFileNameW(NULL, g_dir, MAX_PATH);
     while (n > 0 && g_dir[n - 1] != L'\\') n--;
@@ -180,7 +182,7 @@ static void load_config(void)
 
 static void add_fonts_in(const WCHAR *dir)
 {
-    WCHAR pat[MAX_PATH], f[MAX_PATH];
+    WCHAR pat[PATHBUF], f[PATHBUF];
     WIN32_FIND_DATAW fd;
     HANDLE h;
     wsprintfW(pat, L"%s*", dir);
@@ -199,7 +201,7 @@ static void add_fonts_in(const WCHAR *dir)
 
 static BOOL CALLBACK fonts_once(PINIT_ONCE o, PVOID p, PVOID *c)
 {
-    WCHAR d[MAX_PATH];
+    WCHAR d[PATHBUF];
     (void)o; (void)p; (void)c;
     wsprintfW(d, L"%sfonts\\", g_dir);
     add_fonts_in(d);
