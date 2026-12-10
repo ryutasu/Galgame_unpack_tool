@@ -43,6 +43,10 @@ class Engine(ABC):
     out_extras: tuple[str, ...] = ()
     # 「輸出完整遊戲」預設略過的遊戲資料夾路徑樣式（例如存檔資料夾）；專案設定 export_exclude 可覆寫。
     export_exclude: tuple[str, ...] = ()
+    # 免轉區（compat/ 相容元件）：遊戲會載入的代理 DLL 名稱，空字串 = 不支援；
+    # compat_ini 是這個引擎的 galtl_locale.ini 預設值 {區段: {鍵: 值}}。見 galtl/tools/compat.py。
+    compat_proxy: str = ""
+    compat_ini: dict[str, dict[str, str]] = {}
 
     def __init__(self, options: dict[str, Any] | None = None, progress: Progress | None = None):
         self.options = options or {}

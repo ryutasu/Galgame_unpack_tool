@@ -113,6 +113,8 @@ class BgiEngine(Engine):
     name = "bgi"
     title = "BGI / Ethornell"
     out_extras = ("charmap.tsv",)  # 字型重製表不隨遊戲交付；galtl_charmap.json 要隨遊戲放，合併時才能還原借字
+    compat_proxy = "winmm.dll"  # docs/locale-bgi.md：exe 靜態匯入 winmm
+    compat_ini = {"save": {"dirs": "UserData"}}  # 存檔在 UserData\*.sud，依語言分開
 
     @classmethod
     def detect(cls, game_dir):

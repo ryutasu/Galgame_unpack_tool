@@ -17,8 +17,12 @@ INI = """[locale]
 codepage=932
 lang=zh-Hant
 log=1
+font_weight=700
 
 [fonts]
+ＭＳ ゴシック=Arial
+
+[fonts.zh-Hant]
 ＭＳ ゴシック=Noto Sans CJK TC
 
 [save]

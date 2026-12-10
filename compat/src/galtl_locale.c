@@ -28,6 +28,7 @@ static WCHAR g_ini[PATHBUF];
 static WCHAR *g_charmap;           /* 65536 項：借用字 -> 真正的字；NULL = 無對照 */
 static WCHAR *g_fontmap;           /* GetPrivateProfileSectionW 的 "原名=新名\0...\0\0" */
 static HANDLE g_log = INVALID_HANDLE_VALUE;
+static int g_weight = -1, g_quality = -1; /* 字重、平滑方式；-1 = 照遊戲要求 */
 static WCHAR g_savedirs[256];      /* [save] dirs=：依語言分開的存檔資料夾，逗號分隔 */
 
 /* ---------- 小工具 ---------- */
@@ -163,11 +164,16 @@ static void load_config(void)
         GetPrivateProfileStringW(L"locale", L"lang", L"", g_lang, 64, g_ini);
 
     GetPrivateProfileStringW(L"save", L"dirs", L"", g_savedirs, 256, g_ini);
+    /* 字型對照：[fonts.<語言>] 優先（各語言用各自的字型），沒有就用 [fonts] */
     g_fontmap = xalloc(8192 * sizeof(WCHAR));
-    if (g_fontmap && !GetPrivateProfileSectionW(L"fonts", g_fontmap, 8192, g_ini)) {
+    wsprintfW(p, L"fonts.%s", g_lang);
+    if (g_fontmap && !(g_lang[0] && GetPrivateProfileSectionW(p, g_fontmap, 8192, g_ini)) &&
+        !GetPrivateProfileSectionW(L"fonts", g_fontmap, 8192, g_ini)) {
         xfree(g_fontmap);
         g_fontmap = NULL;
     }
+    g_weight = GetPrivateProfileIntW(L"locale", L"font_weight", -1, g_ini);
+    g_quality = GetPrivateProfileIntW(L"locale", L"font_quality", -1, g_ini);
 
     /* 借字表：語言資料夾優先，其次遊戲資料夾 */
     lstrcpyW(p, g_dir);
@@ -583,6 +589,8 @@ static void lf_a2w(const LOGFONTA *a, LOGFONTW *w, BOOL *mapped)
     MultiByteToWideChar(g_cp, 0, a->lfFaceName, -1, w->lfFaceName, LF_FACESIZE);
     w->lfFaceName[LF_FACESIZE - 1] = 0;
     *mapped = map_font(w->lfFaceName);
+    if (g_weight >= 0) w->lfWeight = g_weight;
+    if (g_quality >= 0) w->lfQuality = (BYTE)g_quality;
     if (*mapped) w->lfCharSet = DEFAULT_CHARSET;  /* 讓替換後的字型名稱優先於字元集 */
 }
 

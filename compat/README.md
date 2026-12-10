@@ -58,9 +58,15 @@ lang=zh-Hant          ; 沒經過啟動檔時的預設語言；留空 = 不轉�
 skip=                 ; 不接管的函式，逗號分隔。QLIE 建議 skip=GetACP,GetThreadLocale
 log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、轉向、字型載入紀錄）
 
+font_weight=-1        ; 強制字重（400 一般、500 中等、700 粗體）；-1 = 照遊戲要求。字型檔沒有該字重時 Windows 只會模擬粗體
+font_quality=-1       ; 強制平滑方式（3 不平滑、4 灰階、5 ClearType）；-1 = 照遊戲要求
+
 [fonts]
 ＭＳ ゴシック=Noto Sans CJK TC   ; 遊戲要求的字型 = 實際使用的字型
 *=Noto Sans CJK TC              ; 其他所有字型（可省略）
+
+[fonts.zh-Hans]                 ; 有這個語言的區段時優先使用（各語言用各自的字型）
+*=Noto Sans CJK SC
 
 [save]
 dirs=UserData         ; 存檔資料夾（逗號分隔）。有語言時讀寫都轉到 UserData\<語言>\，各語言存檔互不覆蓋
@@ -71,6 +77,13 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 
 借字表 `galtl_charmap.json` 就是 BGI 打包時已經輸出的那一份（`{"真正的字": "借用字"}`），放在 `lang\<語言>\`
 或遊戲資料夾。
+
+## 工具端整合
+
+Windows 版的「輸出完整遊戲」對支援的引擎（目前 BGI）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
+免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建 Noto Sans CJK）。
+字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 Noto Sans CJK TC/SC），專案 `font/` 裡的字型檔
+（借字字型或自備字型）會放到 `lang/<語言>/fonts/` 私有載入，玩家不必安裝。實作在 `galtl/tools/compat.py`。
 
 ## 建置與測試
 

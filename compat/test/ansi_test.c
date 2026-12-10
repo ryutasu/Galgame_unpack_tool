@@ -151,7 +151,11 @@ int main(void)
     font = CreateFontA(48, 0, 0, 0, FW_NORMAL, 0, 0, 0, SHIFTJIS_CHARSET, 0, 0, NONANTIALIASED_QUALITY, 0, SJIS_GOTHIC);
     SelectObject(dc, font);
     GetTextFaceW(dc, 64, wbuf);
-    check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "CreateFontA face mapped to private font");
+    check(!lstrcmpW(wbuf, L"Noto Sans CJK TC"), "CreateFontA face mapped to private font ([fonts.zh-Hant] over [fonts])");
+    {
+        TEXTMETRICW tm;
+        check(GetTextMetricsW(dc, &tm) && tm.tmWeight == 700, "font_weight overrides requested weight");
+    }
 
     /* 借字：遊戲送「亜」的 SJIS，畫出來要是「们」 */
     p1 = render(dc, &b1, 0, SJIS_BORROWED, 2);
