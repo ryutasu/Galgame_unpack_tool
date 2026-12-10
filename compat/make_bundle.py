@@ -2,7 +2,7 @@
 
     python make_bundle.py <build 資料夾> <字型資料夾> <輸出資料夾>
 
-內容：winmm.dll、galtl_locale.ini（UTF-16，BGI 預設值）、fonts\\（Noto Sans CJK 與 OFL）、試用說明.txt。
+內容：winmm.dll、galtl_locale.ini（UTF-16，BGI 預設值）、fonts\\（GalTL Rounded TC 圓體與 OFL）、試用說明.txt。
 """
 import shutil
 import sys
@@ -14,7 +14,7 @@ lang=
 log=1
 
 [fonts]
-*=Noto Sans CJK TC
+*=GalTL Rounded TC
 
 [save]
 dirs=UserData
@@ -27,8 +27,8 @@ def main(argv):
         shutil.rmtree(out)
     (out / "fonts").mkdir(parents=True)
     shutil.copy(build / "winmm.dll", out)
-    shutil.copy(fonts / "NotoSansCJK-Regular.ttc", out / "fonts")
-    shutil.copy(fonts / "OFL.txt", out / "fonts")
+    shutil.copy(fonts / "GalTLRounded-TC.otf", out / "fonts")
+    shutil.copy(fonts / "OFL-ResourceHanRounded.txt", out / "fonts")
     (out / "galtl_locale.ini").write_text(INI_BGI, encoding="utf-16")
     guide = (Path(__file__).parent / "試用說明.md").read_text(encoding="utf-8")
     (out / "試用說明.txt").write_text(guide, encoding="utf-8-sig")  # 帶 BOM，記事本才不會亂碼
