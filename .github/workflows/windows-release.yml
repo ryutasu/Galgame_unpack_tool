@@ -5,10 +5,18 @@ on:
   push:
     branches: [main]
   pull_request:  # 改到打包設定時先在 PR 上驗證能打包
-    paths: [packaging/**, compat/**, .github/workflows/windows-release.yml, pyproject.toml]
+    paths: [packaging/**, compat/**, .github/workflows/windows-release.yml, .github/workflows/rounded-font.yml, pyproject.toml]
+
+concurrency:  # 同一分支有新推送時取消舊的執行
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  font:
+    uses: ./.github/workflows/rounded-font.yml
+
   build:
+    needs: font
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,19 +26,14 @@ jobs:
       - run: pip install ".[gui]" pyinstaller
       - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
         run: python packaging/fetch_font.py
-      - name: 圓體快取（建一次約 30 分鐘，腳本沒改就沿用）
-        id: rounded
-        uses: actions/cache@v4
+      - name: 取用共用的圓體（rounded-font.yml 建好的快取）
+        uses: actions/cache/restore@v4
         with:
           path: |
             galtl/tools/fonts/GalTLRounded-*.otf
             galtl/tools/fonts/OFL-ResourceHanRounded.txt
-          key: rounded-font-${{ hashFiles('packaging/build_rounded_font.py') }}
-      - name: 建置免轉區預設圓體（Resource Han Rounded 切出 Medium，固定雜湊）
-        if: steps.rounded.outputs.cache-hit != 'true'
-        run: |
-          pip install cffsubr
-          python packaging/build_rounded_font.py
+          key: ${{ needs.font.outputs.key }}
+          fail-on-cache-miss: true
       - name: 建置免轉區相容元件（MSVC x86）
         shell: cmd
         run: call compat\build.bat
@@ -65,4 +68,4 @@ jobs:
         with:
           name: GalgameTL-windows
           path: dist/GalgameTL/
-          retention-days: 30
+          retention-days: 7
