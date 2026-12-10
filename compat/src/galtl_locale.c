@@ -20,6 +20,7 @@
 
 static HMODULE g_self;
 static UINT g_cp = 932;
+static UINT g_pathcp = 932;  /* [locale] path_codepage=：路徑用的 codepage，0 = 系統 ACP（QLIE 的 Delphi RTL 依 ACP 切路徑） */
 static LCID g_lcid = 0x0411;
 static WCHAR g_dir[MAX_PATH];      /* 遊戲資料夾，結尾有 '\' */
 static int g_dirlen;
@@ -52,37 +53,41 @@ static void *xalloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), 0, n); }
 static void xfree(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
 
 /* codepage 字串轉 UTF-16；n<0 表示以 0 結尾。回傳的字串以 0 結尾，*wn 為字數（不含結尾）。 */
-static WCHAR *a2w(LPCSTR s, int n, int *wn)
+static WCHAR *a2w_cp(UINT cp, LPCSTR s, int n, int *wn)
 {
     int len;
     WCHAR *w;
     if (!s) return NULL;
     if (n < 0) n = lstrlenA(s);
-    len = n ? MultiByteToWideChar(g_cp, 0, s, n, NULL, 0) : 0;
+    len = n ? MultiByteToWideChar(cp, 0, s, n, NULL, 0) : 0;
     w = xalloc((len + 1) * sizeof(WCHAR));
     if (!w) return NULL;
-    if (len) MultiByteToWideChar(g_cp, 0, s, n, w, len);
+    if (len) MultiByteToWideChar(cp, 0, s, n, w, len);
     w[len] = 0;
     if (wn) *wn = len;
     return w;
 }
+#define a2w(s, n, wn) a2w_cp(g_cp, s, n, wn)
+#define pa2w(s) a2w_cp(g_pathcp, s, -1, NULL)
 
 /* UTF-16 轉 codepage，寫進 out（容量 cap 位元組，含結尾 0）。換不了的字（例如簡體路徑）回傳 FALSE。 */
-static BOOL w2a(LPCWSTR w, LPSTR out, int cap)
+static BOOL w2a_cp(UINT cp, LPCWSTR w, LPSTR out, int cap)
 {
     BOOL lossy = FALSE;
-    int n = WideCharToMultiByte(g_cp, 0, w, -1, out, cap, NULL, &lossy);
+    int n = WideCharToMultiByte(cp, 0, w, -1, out, cap, NULL, &lossy);
     if (!n && cap) out[0] = 0;
     return n && !lossy;
 }
+#define w2a(w, out, cap) w2a_cp(g_cp, w, out, cap)
+#define pw2a(w, out, cap) w2a_cp(g_pathcp, w, out, cap)
 
 /* 路徑專用：換不了時改用 8.3 短檔名，讓遊戲之後拿這個路徑回來開檔仍然開得到。 */
 static void path_w2a(LPCWSTR w, LPSTR out, int cap)
 {
     WCHAR s[MAX_PATH];
-    if (w2a(w, out, cap)) return;
-    if (GetShortPathNameW(w, s, MAX_PATH) && w2a(s, out, cap)) return;
-    w2a(w, out, cap);
+    if (pw2a(w, out, cap)) return;
+    if (GetShortPathNameW(w, s, MAX_PATH) && pw2a(s, out, cap)) return;
+    pw2a(w, out, cap);
 }
 
 static void apply_charmap(WCHAR *w, int n)
@@ -159,6 +164,7 @@ static void load_config(void)
         g_log = CreateFileW(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
     }
     g_cp = GetPrivateProfileIntW(L"locale", L"codepage", 932, g_ini);
+    g_pathcp = GetPrivateProfileIntW(L"locale", L"path_codepage", g_cp, g_ini);
     g_lcid = GetPrivateProfileIntW(L"locale", L"lcid", 0x0411, g_ini);
     if (!GetEnvironmentVariableW(L"GALTL_LANG", g_lang, 64))
         GetPrivateProfileStringW(L"locale", L"lang", L"", g_lang, 64, g_ini);
@@ -381,7 +387,7 @@ static LPSTR WINAPI h_CharNextA(LPCSTR p) { return CharNextExA((WORD)g_cp, p, 0)
 static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                   DWORD disp, DWORD flags, HANDLE tmpl)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     const WCHAR *p = w;
     HANDLE h;
     if (!w) return CreateFileA(name, acc, share, sa, disp, flags, tmpl);
@@ -394,13 +400,13 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURI
 static void fd_w2a(const WIN32_FIND_DATAW *w, LPWIN32_FIND_DATAA a)
 {
     CopyMemory(a, w, FIELD_OFFSET(WIN32_FIND_DATAA, cFileName));
-    w2a(w->cFileName, a->cFileName, MAX_PATH);
-    if (!w2a(w->cAlternateFileName, a->cAlternateFileName, 14)) a->cAlternateFileName[0] = 0;
+    pw2a(w->cFileName, a->cFileName, MAX_PATH);
+    if (!pw2a(w->cAlternateFileName, a->cAlternateFileName, 14)) a->cAlternateFileName[0] = 0;
 }
 
 static HANDLE WINAPI h_FindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     WIN32_FIND_DATAW fw;
     HANDLE h;
     if (!w) return FindFirstFileA(name, fd);
@@ -420,7 +426,7 @@ static BOOL WINAPI h_FindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fd)
 
 static DWORD WINAPI h_GetFileAttributesA(LPCSTR name)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     DWORD r;
     if (!w) return GetFileAttributesA(name);
     r = GetFileAttributesW(map_path(w, buf, FALSE));
@@ -430,7 +436,7 @@ static DWORD WINAPI h_GetFileAttributesA(LPCSTR name)
 
 static BOOL WINAPI h_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     BOOL r = w ? CreateDirectoryW(map_path(w, buf, TRUE), sa) : CreateDirectoryA(name, sa);
     xfree(w);
     return r;
@@ -438,7 +444,7 @@ static BOOL WINAPI h_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 
 static BOOL WINAPI h_DeleteFileA(LPCSTR name)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     BOOL r = w ? DeleteFileW(map_path(w, buf, TRUE)) : DeleteFileA(name);
     xfree(w);
     return r;
@@ -446,7 +452,7 @@ static BOOL WINAPI h_DeleteFileA(LPCSTR name)
 
 static BOOL WINAPI h_SetFileAttributesA(LPCSTR name, DWORD a)
 {
-    WCHAR buf[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR buf[MAX_PATH], *w = pa2w(name);
     BOOL r = w ? SetFileAttributesW(map_path(w, buf, TRUE), a) : SetFileAttributesA(name, a);
     xfree(w);
     return r;
@@ -454,7 +460,7 @@ static BOOL WINAPI h_SetFileAttributesA(LPCSTR name, DWORD a)
 
 static BOOL WINAPI h_MoveFileA(LPCSTR from, LPCSTR to)
 {
-    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = a2w(from, -1, NULL), *b = a2w(to, -1, NULL);
+    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = pa2w(from), *b = pa2w(to);
     BOOL r = (a && b) ? MoveFileW(map_path(a, b1, TRUE), map_path(b, b2, TRUE)) : MoveFileA(from, to);
     xfree(a);
     xfree(b);
@@ -463,7 +469,7 @@ static BOOL WINAPI h_MoveFileA(LPCSTR from, LPCSTR to)
 
 static BOOL WINAPI h_CopyFileA(LPCSTR from, LPCSTR to, BOOL fail)
 {
-    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = a2w(from, -1, NULL), *b = a2w(to, -1, NULL);
+    WCHAR b1[MAX_PATH], b2[MAX_PATH], *a = pa2w(from), *b = pa2w(to);
     BOOL r = (a && b) ? CopyFileW(map_path(a, b1, FALSE), map_path(b, b2, TRUE), fail) : CopyFileA(from, to, fail);
     xfree(a);
     xfree(b);
@@ -472,7 +478,7 @@ static BOOL WINAPI h_CopyFileA(LPCSTR from, LPCSTR to, BOOL fail)
 
 static BOOL WINAPI h_SetCurrentDirectoryA(LPCSTR name)
 {
-    WCHAR *w = a2w(name, -1, NULL);
+    WCHAR *w = pa2w(name);
     BOOL r = w ? SetCurrentDirectoryW(w) : SetCurrentDirectoryA(name);
     xfree(w);
     return r;
@@ -518,7 +524,7 @@ static DWORD WINAPI h_GetModuleFileNameA(HMODULE m, LPSTR out, DWORD cap)
 
 static DWORD WINAPI h_GetFullPathNameA(LPCSTR name, DWORD cap, LPSTR out, LPSTR *part)
 {
-    WCHAR full[MAX_PATH], *w = a2w(name, -1, NULL);
+    WCHAR full[MAX_PATH], *w = pa2w(name);
     DWORD n;
     if (!w) return GetFullPathNameA(name, cap, out, part);
     n = GetFullPathNameW(w, MAX_PATH, full, NULL);
@@ -527,7 +533,7 @@ static DWORD WINAPI h_GetFullPathNameA(LPCSTR name, DWORD cap, LPSTR out, LPSTR 
     n = put_path(full, out, cap);
     if (n < cap && part) {
         LPSTR q = out, last = NULL;
-        for (; *q; q = CharNextExA((WORD)g_cp, q, 0))
+        for (; *q; q = CharNextExA((WORD)g_pathcp, q, 0))
             if (*q == '\\') last = q;
         *part = (last && last[1]) ? last + 1 : NULL;
     }
@@ -558,7 +564,7 @@ static HMODULE WINAPI h_LoadLibraryW(LPCWSTR n) { return h_LoadLibraryExW(n, NUL
 
 static HMODULE WINAPI h_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 {
-    WCHAR *w = a2w(n, -1, NULL);
+    WCHAR *w = pa2w(n);
     HMODULE m = w ? h_LoadLibraryExW(w, f, fl) : after_load(LoadLibraryExA(n, f, fl));
     xfree(w);
     return m;
@@ -647,7 +653,7 @@ static HFONT WINAPI h_CreateFontA(int h, int w, int esc, int ori, int wt, DWORD 
 
 static int WINAPI h_AddFontResourceA(LPCSTR name)
 {
-    WCHAR *w = a2w(name, -1, NULL);
+    WCHAR *w = pa2w(name);
     int r;
     ensure_fonts();
     r = w ? AddFontResourceW(w) : AddFontResourceA(name);
@@ -657,7 +663,7 @@ static int WINAPI h_AddFontResourceA(LPCSTR name)
 
 static BOOL WINAPI h_RemoveFontResourceA(LPCSTR name)
 {
-    WCHAR *w = a2w(name, -1, NULL);
+    WCHAR *w = pa2w(name);
     BOOL r = w ? RemoveFontResourceW(w) : RemoveFontResourceA(name);
     xfree(w);
     return r;
@@ -719,6 +725,10 @@ static int WINAPI h_EnumFontFamiliesExA(HDC dc, LPLOGFONTA lf, FONTENUMPROCA pro
     if (!lf || !proc) return EnumFontFamiliesExA(dc, lf, proc, lp, fl);
     ensure_fonts();
     lf_a2w(lf, &w, &mapped);
+    if (!lf->lfFaceName[0] && mapped) {  /* 列全部字型（QLIE 建字型清單）：不能被 * 換成只列一個 */
+        lstrcpynW(w.lfFaceName, L"", LF_FACESIZE);
+        mapped = FALSE;
+    }
     if (mapped) w.lfCharSet = lf->lfCharSet;  /* 列舉時保留遊戲要求的字元集 */
     c.proc = proc; c.lp = lp; c.orig = mapped ? lf->lfFaceName : NULL;
     return EnumFontFamiliesExW(dc, &w, enum_thunk, (LPARAM)&c, fl);

@@ -61,7 +61,7 @@ Entry id 為 `<腳本路徑>#<單元序號>`（名字為 `_names#<序號>`）。
 out_dir/GameData/data5.pack      ← 覆蓋 <遊戲根目錄>/GameData/data5.pack
 ```
 
-有借字時另寫 `out_dir/galtl_charmap.json`（實際套用的借字表，做借字字型與從成品還原譯文用；`out_extras`，不放進遊戲）。
+有借字時另寫 `out_dir/galtl_charmap.json`（實際套用的借字表；隨成品放，免轉區元件靠它把借用字畫回原字，也用來做借字字型與從成品還原譯文）。
 
 重建的封包在資料區與索引之間多一段標記 `GALTL-PATCHED`（遊戲不讀）。`unpack` 遇到帶標記的封包會報錯「這是漢化後的檔案，請用原版遊戲」，免得把譯文當原文；`collab.from_game` 從漢化版抽譯文時用 options `allow_patched` 放行。
 

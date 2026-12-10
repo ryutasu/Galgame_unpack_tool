@@ -1,11 +1,16 @@
 """備好測試用的「遊戲資料夾」並執行 ansi_test.exe。
 
     python run_test.py <ansi_test.exe> <相容元件 dll> <字型檔> [--as winmm.dll] [--wine]
+    python run_test.py <ansi_test.exe> <version.dll> <字型檔> --as version.dll --qlie
+
+--qlie：ini 用 QLIE 引擎的 compat_ini（不接管碼頁、路徑照 ACP），檢查 QLIE 的封包轉向與逐字畫字。
 
 資料夾名稱含日文（ゲーム），內含 galtl_locale.ini（UTF-16）、lang\\zh-Hant\\ 轉向檔與借字表、fonts\\。
 先跑一次有元件的版本（全部要過），再跑一次沒有元件的對照組（必須失敗）。
 """
 import argparse
+import configparser
+import io
 import json
 import shutil
 import subprocess
@@ -31,6 +36,28 @@ dirs=UserData
 """
 
 
+def qlie_ini() -> str:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from galtl.engines.qlie.engine import QlieEngine
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.optionxform = str
+    ini.read_dict({**QlieEngine.compat_ini, "fonts": {"ＭＳ ゴシック": "Noto Sans CJK TC"}})
+    ini["locale"].update({"codepage": "932", "lang": "zh-Hant", "log": "1"})
+    buf = io.StringIO()
+    ini.write(buf, space_around_delimiters=False)
+    return buf.getvalue()
+
+
+def layout_qlie(game: Path) -> None:
+    (game / "galtl_locale.ini").write_text(qlie_ini(), encoding="utf-16")
+    (game / "café.txt").write_bytes(b"acp")
+    for d in (game / "GameData", game / "lang" / "zh-Hant" / "GameData"):
+        d.mkdir(parents=True, exist_ok=True)
+    (game / "GameData" / "data0.pack").write_bytes(b"ja")
+    (game / "GameData" / "data5.pack").write_bytes(b"ja")
+    (game / "lang" / "zh-Hant" / "GameData" / "data5.pack").write_bytes(b"zh")
+
+
 def layout(root: Path, exe: Path, dll: Path | None, dll_as: str, font: Path) -> Path:
     game = root / "ゲーム"
     (game / "lang" / "zh-Hant").mkdir(parents=True)
@@ -48,8 +75,8 @@ def layout(root: Path, exe: Path, dll: Path | None, dll_as: str, font: Path) -> 
     return game
 
 
-def run(game: Path, exe_name: str, wine: bool) -> int:
-    cmd = (["wine"] if wine else []) + [str(game / exe_name)]
+def run(game: Path, exe_name: str, wine: bool, args=()) -> int:
+    cmd = (["wine"] if wine else []) + [str(game / exe_name), *args]
     p = subprocess.run(cmd, cwd=game, capture_output=True, text=True, errors="replace")
     print(p.stdout)
     log = game / "galtl_locale.log"
@@ -66,12 +93,18 @@ def main() -> int:
     ap.add_argument("font", type=Path)
     ap.add_argument("--as", dest="dll_as", default="winmm.dll")
     ap.add_argument("--wine", action="store_true")
+    ap.add_argument("--qlie", action="store_true")
     a = ap.parse_args()
+    args = ["qlie"] if a.qlie else []
     with tempfile.TemporaryDirectory() as t:
+        games = [layout(Path(t) / k, a.exe, dll, a.dll_as, a.font) for k, dll in (("on", a.dll), ("off", None))]
+        if a.qlie:
+            for g in games:
+                layout_qlie(g)
         print("== with compat dll ==")
-        rc = run(layout(Path(t) / "on", a.exe, a.dll, a.dll_as, a.font), a.exe.name, a.wine)
+        rc = run(games[0], a.exe.name, a.wine, args)
         print("== control: without compat dll (must fail) ==")
-        rc_off = run(layout(Path(t) / "off", a.exe, None, a.dll_as, a.font), a.exe.name, a.wine)
+        rc_off = run(games[1], a.exe.name, a.wine, args)
     if rc != 0:
         print(f"FAILED: {rc} check(s) failed with compat dll")
         return 1

@@ -18,7 +18,7 @@ jobs:
       - run: pip install ".[gui]" pyinstaller
       - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
         run: python packaging/fetch_font.py
-      - name: 圓體快取（建一次約 10 分鐘，腳本沒改就沿用）
+      - name: 圓體快取（建一次約 30 分鐘，腳本沒改就沿用）
         id: rounded
         uses: actions/cache@v4
         with:
@@ -38,6 +38,10 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/winmm.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc
+      - name: ANSI 測試・QLIE 模式（version.dll 代理、不接管碼頁、路徑照 ACP）
+        env:
+          PYTHONUTF8: "1"
+        run: python compat/test/run_test.py compat/build/ansi_test.exe compat/build/version.dll galtl/tools/fonts/NotoSansCJK-Regular.ttc --as version.dll --qlie
       - name: 相容元件包成 galtl/tools/compat_bin.zip（PyInstaller 不分析 zip 內的 DLL）
         run: >
           python -c "import zipfile;z=zipfile.ZipFile('galtl/tools/compat_bin.zip','w',zipfile.ZIP_DEFLATED);

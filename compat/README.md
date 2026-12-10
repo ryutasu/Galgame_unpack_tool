@@ -55,7 +55,8 @@
 codepage=932          ; 遊戲原本假設的編碼
 lcid=1041             ; 回報的語系（0x0411 日文）
 lang=zh-Hant          ; 沒經過啟動檔時的預設語言；留空 = 不轉向
-skip=                 ; 不接管的函式，逗號分隔。QLIE 建議 skip=GetACP,GetThreadLocale
+skip=                 ; 不接管的函式，逗號分隔（QLIE 的設定見下方「各引擎」）
+path_codepage=932     ; 路徑用的編碼（預設同 codepage）；0 = 系統 ACP
 log=0                 ; 1 = 在遊戲資料夾寫 galtl_locale.log（接管、轉向、字型載入紀錄）
 
 font_weight=-1        ; 強制字重（400 一般、500 中等、700 粗體）；-1 = 照遊戲要求。字型檔沒有該字重時 Windows 只會模擬粗體
@@ -81,9 +82,20 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 借字表 `galtl_charmap.json` 就是 BGI 打包時已經輸出的那一份（`{"真正的字": "借用字"}`），放在 `lang\<語言>\`
 或遊戲資料夾。
 
+## 各引擎
+
+引擎類別的 `compat_proxy`（代理 DLL 名）與 `compat_ini`（寫進 ini 的預設值）決定接管方式。
+
+- **BGI**（放課後 1、2）：`winmm.dll`；全部接管，`[save] dirs=UserData`。
+- **QLIE**（第三作，分析見 `docs/locale-qlie.md`）：`version.dll`。Delphi RTL 依系統 ACP 切路徑，
+  所以 `skip=` 關掉碼頁與語系相關的接管（GetACP、MultiByteToWideChar、語系 ID、GetThreadLocale、CharNextA 等），
+  `path_codepage=0` 讓路徑照系統 ACP 解讀（ACP 表示不了的路徑回報 8.3 短檔名）。字型名與畫字仍照 932：
+  `CreateFontIndirectA` 換字型、逐字的 `ExtTextOutA`／`GetTextExtentPoint32A` 轉 W 版並把借用字換回原字。
+  封包 `GameData\data<N>.pack` 依語言轉向 `lang\<語言>\GameData\`，存檔 `[save] dirs=SaveData`。
+
 ## 工具端整合
 
-Windows 版的「輸出完整遊戲」對支援的引擎（目前 BGI）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
+Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
 免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建圓體 GalTL Rounded）。
 字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
 MS Gothic 屬於 Windows 的「日文補充字型」，只有加了日文語言的 Windows 才有，繁中、簡中 Windows 預設沒有，

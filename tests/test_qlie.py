@@ -209,7 +209,8 @@ def test_engine_roundtrip(game, tmp_path):
     assert text[8:11] == ["旁白一", "旁白二[n]接續", "　^多一行"]
     assert "^select,是,いいえ" in text
     assert eng.verify(work) == []
-    assert cls.out_extras == ("galtl_charmap.json",)
+    assert "galtl_charmap.json" not in cls.out_extras  # 免轉區元件要讀它，隨成品放
+    assert cls.compat_proxy == "version.dll" and "GetACP" in cls.compat_ini["locale"]["skip"]
 
     eng.options["charmap"] = {}  # 關掉自動借字：缺字的句子保留原文並列出
     eng.inject(work, entries)
