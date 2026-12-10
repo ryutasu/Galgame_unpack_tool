@@ -1,12 +1,11 @@
 """產生代理 DLL 的匯出轉送表（MSVC 用）。
 
 讀一個系統 DLL（例如 C:\\Windows\\SysWOW64\\winmm.dll）的匯出表，輸出一個 C 檔，
-用 linker 指令把每個匯出原樣轉送給系統那一份，序號也保持一致：
+每個匯出是一個跳板，啟動時（galtl_proxy_init）從系統資料夾載入真正的 DLL 取得位址，序號保持一致：
 
     python gen_proxy.py C:\\Windows\\SysWOW64\\winmm.dll build\\proxy_winmm.c
 
-轉送目標寫成 \\\\.\\GLOBALROOT\\SystemRoot\\SysWOW64\\<dll>：不會繞回遊戲資料夾裡的自己。
-限制：只支援 64 位元 Windows（有 SysWOW64）；玩家端 Windows 10/11 皆為 64 位元版本居多。
+系統 DLL 用完整路徑載入，不會繞回遊戲資料夾裡的自己；32 與 64 位元 Windows 都可用。
 """
 import struct
 import sys
@@ -50,13 +49,41 @@ def exports(data: bytes):
 
 
 def render(dll_name: str, items) -> str:
-    target = "\\\\\\\\.\\\\GLOBALROOT\\\\SystemRoot\\\\SysWOW64\\\\" + dll_name  # C 字串裡的 \\.\GLOBALROOT\...
-    lines = [f"/* 由 gen_proxy.py 產生：{dll_name} 的 {len(items)} 個匯出全部轉送給系統那一份 */"]
-    for ordinal, name in items:
+    """每個匯出一個小跳板：jmp 到啟動時從系統資料夾那一份取得的位址。
+
+    執行時用 GetSystemDirectoryW 找系統 DLL（32 位元程式在 64 位元 Windows 上會被導到 SysWOW64，
+    32 位元 Windows 則是 System32），不用 GLOBALROOT 轉送字串。跳板只用 MSVC x86 的 naked 函式。"""
+    n = len(items)
+    names = ", ".join(f'"{name}"' if name else "0" for _, name in items)
+    ords = ", ".join(str(o) for o, _ in items)
+    lines = [
+        f"/* 由 gen_proxy.py 產生：{dll_name} 的 {n} 個匯出，轉給系統資料夾的同名 DLL */",
+        "#include <windows.h>",
+        f"static FARPROC g_fn[{n}];",
+        f"static const char *const g_name[{n}] = {{{names}}};",
+        f"static const WORD g_ord[{n}] = {{{ords}}};",
+        "",
+        "void galtl_proxy_init(void)",
+        "{",
+        "    WCHAR p[MAX_PATH + 32];",
+        "    HMODULE m;",
+        "    int i;",
+        "    UINT len = GetSystemDirectoryW(p, MAX_PATH);",
+        "    if (!len || len >= MAX_PATH) return;",
+        f'    lstrcatW(p, L"\\\\{dll_name}");',
+        "    m = LoadLibraryW(p);",
+        "    if (!m) return;",
+        f"    for (i = 0; i < {n}; i++)",
+        "        g_fn[i] = GetProcAddress(m, g_name[i] ? g_name[i] : (LPCSTR)(ULONG_PTR)g_ord[i]);",
+        "}",
+        "",
+    ]
+    for i, (ordinal, name) in enumerate(items):
+        lines.append(f"__declspec(naked) void galtl_e{i}(void) {{ __asm jmp dword ptr [g_fn + {4 * i}] }}")
         if name:
-            lines.append(f'#pragma comment(linker, "/export:{name}={target}.{name},@{ordinal}")')
+            lines.append(f'#pragma comment(linker, "/export:{name}=_galtl_e{i},@{ordinal}")')
         else:
-            lines.append(f'#pragma comment(linker, "/export:__galtl_ord{ordinal}={target}.#{ordinal},@{ordinal},NONAME")')
+            lines.append(f'#pragma comment(linker, "/export:__galtl_ord{ordinal}=_galtl_e{i},@{ordinal},NONAME")')
     return "\n".join(lines) + "\n"
 
 

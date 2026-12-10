@@ -1,0 +1,5 @@
+// 啟動檔的檔案資訊
+#define GALTL_FILE "galtl_launcher.exe"
+#define GALTL_DESC "GalTL language launcher"
+#define GALTL_TYPE VFT_APP
+#include "version.rc"

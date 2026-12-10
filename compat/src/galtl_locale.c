@@ -928,6 +928,10 @@ static void disable_hooks(void)
     }
 }
 
+#ifndef NO_PROXY
+void galtl_proxy_init(void);  /* gen_proxy.py 產生的轉送表：載入系統資料夾的同名 DLL */
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
 {
     unsigned i;
@@ -935,6 +939,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID res)
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     g_self = inst;
     DisableThreadLibraryCalls(inst);
+#ifndef NO_PROXY
+    galtl_proxy_init();
+#endif
     for (i = 0; i < NHOOKS; i++)
         HOOKS[i].real = (void *)GetProcAddress(GetModuleHandleA(HOOKS[i].dll), HOOKS[i].name);
     load_config();
