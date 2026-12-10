@@ -111,13 +111,14 @@ int main(void)
     check(read_file_a("data.txt", buf, sizeof buf) > 0 && !strcmp(buf, "zh"), "redirect lang\\zh-Hant\\data.txt");
     check(read_file_a("base_only.txt", buf, sizeof buf) > 0 && !strcmp(buf, "base"), "no redirect when lang file missing");
 
-    /* 視窗標題 */
+    /* 視窗標題：看系統內部存的 Unicode 標題（標題列實際顯示的就是它）。
+     * GetWindowTextW 對 ANSI 視窗會經過系統語系來回轉換，在 cp1252 上本來就拿不回日文，不能用來驗證。 */
     hw = CreateWindowExA(0, "STATIC", SJIS_TEST, WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
     wbuf[0] = 0;
-    GetWindowTextW(hw, wbuf, 64);
+    InternalGetWindowText(hw, wbuf, 64);
     check(!lstrcmpW(wbuf, L"\x30c6\x30b9\x30c8"), "CreateWindowExA SJIS title");
     SetWindowTextA(hw, SJIS_A);
-    GetWindowTextW(hw, wbuf, 64);
+    InternalGetWindowText(hw, wbuf, 64);
     check(!lstrcmpW(wbuf, L"\x3042"), "SetWindowTextA SJIS");
     DestroyWindow(hw);
 
