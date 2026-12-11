@@ -1,15 +1,15 @@
-# galtl — Galgame 漢化工作站
+# YumeTrans — Galgame 漢化工作站
 
 載入遊戲 → 解包 → 對照翻譯 → 預覽 → 重新打包。Python 3.11+，Windows 為主。
 
 ## 給譯者：下載與使用（Windows，免安裝）
 
 **下載**
-1. 登入 GitHub，打開本倉庫的 **Actions** 分頁，左邊點「Windows 版」。
-2. 點最上面一筆有綠色勾勾的執行紀錄，捲到最下面 **Artifacts**，下載 `GalgameTL-windows`（zip，約 60 MB）。
-   檔案保留 30 天；過期了請工程師在同一頁按「Run workflow」重新產生。
-3. 把 zip 解壓到任意資料夾（路徑可以有中文），雙擊裡面的 `GalgameTL.exe`。
+1. 打開本倉庫的 [Releases](../../releases) 頁面，下載最新版的 `YumeTrans-<版本>-windows.zip`。
+2. 把 zip 解壓到任意資料夾（路徑可以有中文），雙擊裡面的 `YumeTrans.exe`。
    Windows 若跳出「已保護您的電腦」，按「其他資訊 → 仍要執行」。
+
+目前是測試版。每次合併後的最新建置也可以從 **Actions** 分頁的「Windows 版」下載（Artifacts 的 `YumeTrans-windows`，保留 7 天）。
 
 **翻譯一款遊戲**
 1. 按「開啟遊戲」，選遊戲本體所在的資料夾（有 .exe 和封包檔的那層）。工具不會改動這個資料夾。
@@ -62,7 +62,7 @@ python -m galtl.gui         # 開啟漢化工作站視窗（可帶專案資料�
 ```
 
 Windows 免安裝版由 `.github/workflows/windows-release.yml` 用 PyInstaller 產生（推到 main 或手動觸發），
-進入點是 `packaging/galtl_gui.py`，`GalgameTL.exe --self-test` 是打包後的冒煙測試。
+進入點是 `packaging/galtl_gui.py`，`YumeTrans.exe --self-test` 是打包後的冒煙測試。
 引擎套件目錄下的 `config_<作品>.json` 會經 `Engine.presets()` 出現在建立專案的「遊戲設定檔」清單。
 
 ## 結構

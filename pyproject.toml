@@ -18,7 +18,7 @@ dev = ["pytest", "pytest-qt"]
 include = ["galtl*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.json", "*.md"]
+"*" = ["*.json", "*.md", "icon.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
