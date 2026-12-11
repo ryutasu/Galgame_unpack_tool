@@ -46,7 +46,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     if "--self-test" in sys.argv:
         return self_test()
-    app.setApplicationName("Galgame 漢化工作站")
+    app.setApplicationName("YumeTrans")
     theme.apply(app)
     win = MainWindow()
     if len(sys.argv) > 1:

@@ -612,7 +612,7 @@ class MainWindow(QMainWindow):
         self.loader = ImageLoader(self)
         self.loader.loaded.connect(self.on_image_loaded)
         self.player = None
-        self.setWindowTitle("Galgame 漢化工作站[*]")
+        self.setWindowTitle("YumeTrans[*]")
 
         # 中間：搜尋列 + 表格
         self.search = QLineEdit(placeholderText="搜尋原文、譯文或說話人")
@@ -919,7 +919,7 @@ class MainWindow(QMainWindow):
         for a in self.project_actions:
             a.setEnabled(True)
         self.stack.setCurrentIndex(1)
-        self.setWindowTitle(f"{p.root.name}[*] — Galgame 漢化工作站（{self.engine.title or p.engine}）")
+        self.setWindowTitle(f"{p.root.name}[*] — YumeTrans（{self.engine.title or p.engine}）")
         self.setWindowModified(False)
         self.refresh_scenes()
         self.scenes.setCurrentRow(0)
