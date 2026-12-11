@@ -1,13 +1,16 @@
 import multiprocessing
 import os
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
 from . import theme
 from .app import MainWindow
+
+ICON = Path(__file__).with_name("icon.png")
 
 
 def self_test() -> int:
@@ -34,7 +37,7 @@ def self_test() -> int:
     compat_ok = compat.available(BgiEngine) or not frozen  # 打包版要內附相容元件，從原始碼執行可以沒有
     MainWindow().close()
     print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base, "compat", compat_ok)
-    return 0 if names and names == child and any(presets.values()) and font_ok and compat_ok else 1
+    return 0 if names and names == child and any(presets.values()) and font_ok and compat_ok and ICON.is_file() else 1
 
 
 def main() -> int:
@@ -47,6 +50,7 @@ def main() -> int:
     if "--self-test" in sys.argv:
         return self_test()
     app.setApplicationName("YumeTrans")
+    app.setWindowIcon(QIcon(str(ICON)))
     theme.apply(app)
     win = MainWindow()
     if len(sys.argv) > 1:
