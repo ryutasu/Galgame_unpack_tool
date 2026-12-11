@@ -18,6 +18,7 @@ def _game(tmp_path):
         (xp3.new_entry('system/anim.asd'), b'@loop\r\n'),                       # 純 ASCII：不必轉
         (xp3.new_entry('system/Uni.tjs'), ks.encode('var c = "ユニ";\r\n', 'krkr-mode1')),
         (xp3.new_entry('scenario/a.ks'), sj('こんにちは[p]\r\nさようなら[p]\r\n')),
+        (xp3.new_entry('$$$ 保護された書庫 ' * 30 + '.txt'), sj('警告文')),          # 防解包佔位檔：檔名超長，要略過
         (xp3.new_entry('image/bg.png'), bytes(range(256)))], filt=FILT)
     xp3.write(str(game / 'patch.xp3'), [                                       # 官方補丁已改成 Unicode
         (xp3.new_entry('Later.tjs'), ks.encode('var b = "新";\r\n', 'utf-16-le-bom'))], filt=FILT)

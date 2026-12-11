@@ -255,6 +255,8 @@ class KiriKiriEngine(Engine):
                     if not e.name.lower().endswith(TEXT_EXT) or (e.encrypted and not filt):
                         continue
                     base = _base(e.name)
+                    if len(base.encode('utf-16-le')) // 2 > 255:   # 防解包佔位檔（檔名是一長串警告文字）：遊戲不讀，也寫不成檔案
+                        continue
                     try:
                         text, enc = ks.decode(a.read(e, filt=filt))
                     except (ValueError, zlib.error):    # 名為文字其實是二進位：不動
