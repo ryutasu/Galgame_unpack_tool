@@ -779,8 +779,8 @@ def test_compat_ini_keeps_engine_codepage(tmp_path):
 
 class FakeMt:
     """照 galtl.tools.mt 公開介面的假後端（Config、is_local 用真的）：每句譯成「譯」+原文，第一句回報一個檢查原因。"""
-    from galtl.tools.mt import Cancelled, Config, is_local
-    is_local = staticmethod(is_local)
+    from galtl.tools.mt import Cancelled, Config, home, is_local
+    is_local, home = staticmethod(is_local), staticmethod(home)
 
     def __init__(self):
         self.state = "not_installed"
@@ -873,22 +873,31 @@ def test_auto_translate_warns_before_sending_to_external(mt_win):
     assert all(e.status == "untranslated" for e in mt_win.project.entries)
 
 
-def test_mt_settings_download_then_start(mt_win, qtbot):
+def test_mt_settings_download_then_start(mt_win, qtbot, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QFileDialog
+    from galtl.tools.mt import Config
+    picked = []
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: picked.append(a) or str(tmp_path / "D"))
     dlg = mt_win.mt_settings()
+    assert "尚未選定" in dlg.where.text()
     assert "3.96 GB" in dlg.info.text()  # 4.25e9 位元組
     assert not dlg.download_btn.isHidden() and dlg.start_btn.isHidden()
     mt_win.mt.state = "not_installed"
     assert mt_win.auto_translate() is None  # 沒下載模型：提示先到設定下載
-    dlg.download()
+    dlg.download()  # 第一次下載前先選存放位置
+    assert len(picked) == 1 and Config.load().home == str(tmp_path / "D") and str(tmp_path / "D") in dlg.where.text()
     qtbot.waitUntil(lambda: not dlg.download_btn.isVisible() and not dlg.start_btn.isHidden(), timeout=5000)
     dlg.gpu.setCurrentIndex(1)
     dlg.start_btn.click()
     qtbot.waitUntil(lambda: "執行中" in dlg.status.text(), timeout=5000)
     assert mt_win.mt.cfg.backend == "vulkan"
+    dlg.choose_gguf(str(tmp_path / "my-sakura.gguf"))  # 使用已下載的模型檔：模型名照檔名
+    assert mt_win.mt.state == "stopped" and mt_win.mt.cfg.model_path.endswith("my-sakura.gguf")
+    assert "自選" in dlg.where.text() and dlg.model.text() == "my-sakura"
     dlg.convert.setCurrentIndex(3)
     dlg.accept()
-    from galtl.tools.mt import Config
-    assert Config.load().convert == "s2tw" and Config.load().backend == "vulkan"
+    cfg = Config.load()
+    assert (cfg.convert, cfg.backend, cfg.model, cfg.home) == ("s2tw", "vulkan", "my-sakura", str(tmp_path / "D"))
 
 
 def test_glossary_dialog(mt_win, tmp_path):
@@ -905,3 +914,24 @@ def test_glossary_dialog(mt_win, tmp_path):
     assert d2.glossary() == want
     d2.filter("學長")
     assert not d2.tables["terms"].isRowHidden(0) and d2.tables["names"].isRowHidden(0)
+
+
+def test_status_column_fits_translator_and_keeps_user_width(win, qtbot):
+    from galtl.gui.app import COL_STATUS, NAME_MAX, status_text
+    hh = win.table.horizontalHeader()
+    narrow = hh.sectionSize(COL_STATUS)
+    e = win.project.entries[0]
+    e.set_target("譯", "機翻：sakura-7b-qwen2.5-v1.0")
+    win.model.changed(e)
+    win.refresh_translators()
+    f = QFont(win.table.font())
+    f.setPointSize(win.text_pt)
+    line = status_text(e).split("\n")[1]
+    assert line.endswith("…") and len(line) == NAME_MAX
+    assert hh.sectionSize(COL_STATUS) >= QFontMetrics(f).horizontalAdvance(line) + 16 > narrow
+    assert "機翻：sakura-7b-qwen2.5-v1.0" in win.model.data(win.model.index(0, COL_STATUS), Qt.ToolTipRole)
+    win.show()
+    hh.resizeSection(COL_STATUS, 61)  # 使用者自己拖過：之後不再自動改
+    e.set_target("譯2", "另一位很長很長很長很長的譯者")
+    win.refresh_translators()
+    assert hh.sectionSize(COL_STATUS) == 61
