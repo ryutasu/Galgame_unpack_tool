@@ -223,6 +223,8 @@ def export_game(game: Path, out: Path, dest: Path, exclude=(), step=_quiet, extr
         step(f"複製中：{rel}", done / total)
     if compat:
         compat_tool.write_ini(dest, game, compat["engine"], compat["lang"], compat["mode"], compat.get("font", ""))
+        if compat["mode"] == "multi":  # 圖示改不成只提醒，不讓輸出失敗
+            compat["icon_failed"] = compat_tool.copy_icons(dest, game, compat["lang"])
     return done
 
 
@@ -1649,6 +1651,18 @@ class MainWindow(QMainWindow):
 
         return self.run_task("產生借字字型", run, done)
 
+    @staticmethod
+    def _multi_note(compat) -> str:
+        """多語言輸出的完成說明：這次放了哪兩個啟動檔、另一種中文怎麼加入、圖示有沒有換成。"""
+        lang, suf = compat["lang"], compat_tool.SUFFIX
+        others = [c for c in LANGS if c != lang]
+        note = (f"這次放了「*_JP」（日文原版）與「*_{suf.get(lang, lang)}」（{LANGS.get(lang, lang)}）兩個啟動檔。"
+                + "".join(f"要加入{LANGS[c]}，把{LANGS[c]}的專案也用「免轉區・多語言」輸出到同一個資料夾，就會多出「*_{suf[c]}」。"
+                          for c in others))
+        if compat.get("icon_failed"):
+            note += f"\n\n提醒：沒能把遊戲圖示套到 {', '.join(compat['icon_failed'])}（遊戲主程式沒有圖示或讀不到），啟動檔照常可用。"
+        return note
+
     def export_game(self, dest=None):
         """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。"""
         p = self.project
@@ -1702,8 +1716,8 @@ class MainWindow(QMainWindow):
             box = QMessageBox(QMessageBox.Information, "輸出完成",
                               f"已輸出可直接執行的遊戲（{nbytes / 2**20:,.0f} MB）到：\n{dest}"
                               + (f"\n\n免轉區：這個專案的成品在 lang/{compat['lang']}/。"
-                                 + ("用「*_CHT / *_CHS / *_JP」啟動檔選語言；其他語言的專案輸出到同一個資料夾即可加入。"
-                                    if compat["mode"] == "multi" else "雙擊原版執行檔就是這個語言。") if compat else "")
+                                 + (self._multi_note(compat) if compat["mode"] == "multi"
+                                    else "雙擊原版執行檔就是這個語言。") if compat else "")
                               + (f"\n\n略過：{', '.join(exclude)}（專案設定 {EXCLUDE_KEY}）" if exclude else ""),
                               parent=self)
             open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
