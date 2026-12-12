@@ -27,7 +27,7 @@ import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .project import STATUSES, Entry, Project, now, source_hash
+from .project import STATUSES, Entry, Project, _glossary, now, source_hash
 
 
 @dataclass
@@ -45,6 +45,7 @@ class Source:
     name: str                         # 顯示用：組員名或檔名
     records: dict[str, Rec]           # 主專案 id -> 譯文
     unaligned: list[str] = field(default_factory=list)  # from_game：條目數對不上而略過的場景
+    glossary: dict = field(default_factory=dict)        # 譯文包帶來的術語表；合併時只補主專案沒有的詞
 
 
 @dataclass
@@ -161,7 +162,7 @@ def from_translations(path: Path, name: str | None = None) -> Source:
                          r["status"] if r.get("status") in STATUSES else "translated",
                          r.get("comments", []), r["source_hash"])
             for r in d["entries"]}
-    return Source(name or d.get("exporter") or Path(path).stem, recs)
+    return Source(name or d.get("exporter") or Path(path).stem, recs, glossary=_glossary(d.get("glossary")))
 
 
 def from_game(main: Project, game_dir: Path, name: str, charmap: dict[str, str] | None = None) -> Source:
@@ -218,6 +219,9 @@ def merge_many(main: Project, sources: list[Source]) -> MergeSession:
         s.unknown[src.name] = [i for i in src.records if i not in by_id]
         if src.unaligned:
             s.unaligned[src.name] = src.unaligned
+        for k, items in _glossary(src.glossary).items():
+            have = {t["src"] for t in main.glossary.setdefault(k, [])}
+            main.glossary[k] += [t for t in items if t["src"] not in have]
         for i, r in src.records.items():
             e = by_id.get(i)
             if e is None:
@@ -233,12 +237,13 @@ def merge_many(main: Project, sources: list[Source]) -> MergeSession:
     for i, others in cands.items():
         e = by_id[i]
         own = [Candidate("本專案", e.target, e.translator, e.updated, e.status)] if e.target else []
-        allc = own + others
-        if len({c.target for c in allc}) > 1:
-            s.conflicts.append(Conflict(i, allc))
-        elif not own:
+        # 人工譯文一律勝過機翻：有任何人工候選就不看機翻，不列衝突
+        pool = [c for c in own + others if c.status != "machine"] or own + others
+        if len({c.target for c in pool}) > 1:
+            s.conflicts.append(Conflict(i, pool))
+        elif not (own and own[0] in pool):
             # 一致：同譯文中取已校對者，否則取最新
-            k = max(others, key=lambda c: (c.status == "reviewed", c.updated))
+            k = max(pool, key=lambda c: (c.status == "reviewed", c.updated))
             e.target, e.translator, e.updated = k.target, k.translator, k.updated
             e.status = k.status if k.status != "untranslated" else "translated"
             s.adopted += 1

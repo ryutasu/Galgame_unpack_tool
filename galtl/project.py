@@ -7,6 +7,7 @@
       text/<scene>.jsonl    # 每個場景一檔，每行一條 Entry，順序 = 遊戲內順序
       .backup/<UTC 時間>/    # save 前的上一版，間隔至少 BACKUP_INTERVAL 秒，保留最近 BACKUPS 份（不進 Git）
       .merge/session.json    # 多份專案合併到一半的決議進度（galtl.collab），不進 Git
+      glossary.json          # 術語表與人名表 {"terms": [...], "names": [...]}，每項 {src, dst, note}
 
 輸出穩定：每行一條、頂層鍵序固定、巢狀 dict 依鍵排序、不轉義非 ASCII、換行一律 \n，
 同樣內容必得同樣位元組，一句改動在 Git diff 裡就是一行。
@@ -28,8 +29,9 @@ BACKUPS = 5
 BACKUP_INTERVAL = 600  # 秒；距上一份備份不到這麼久就不再備份，避免 GUI 頻繁自動儲存洗掉舊版
 CSV_COLUMNS = ["id", "scene", "speaker", "source", "target", "status", "note"]
 
-# 條目狀態：untranslated → translated → reviewed；stale = 原文在重新抽取後變了，需要重看
-STATUSES = ("untranslated", "translated", "reviewed", "stale")
+# 條目狀態：untranslated → translated → reviewed；stale = 原文在重新抽取後變了，需要重看；
+# machine = 機翻待校（galtl.tools.mt 寫入，人工改過就變 translated；合併時人工譯文一律勝過它）
+STATUSES = ("untranslated", "translated", "reviewed", "stale", "machine")
 
 
 @dataclass
@@ -126,6 +128,7 @@ class Project:
     """傳給引擎的 options，另含共用鍵：target_lang（"zh-Hant" 或 "zh-Hans"，譯文語言）。"""
     entries: list[Entry] = field(default_factory=list)
     members: list[str] = field(default_factory=list)  # 漢化組成員名稱；目前使用者見 galtl.settings
+    glossary: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # 見 glossary.json；機翻與檢查用
 
     def save(self) -> None:
         if not self.entries and any((self.root / "text").glob("*.jsonl")):
@@ -136,6 +139,8 @@ class Project:
         meta = {"format": FORMAT_VERSION, "engine": self.engine, "game_dir": self.game_dir,
                 "members": self.members, "options": self.options}
         _write(self.root / "project.json", json.dumps(_canon(meta), ensure_ascii=False, indent=2) + "\n")
+        if any(self.glossary.values()) or (self.root / "glossary.json").exists():
+            _write(self.root / "glossary.json", json.dumps(_glossary(self.glossary), ensure_ascii=False, indent=1) + "\n")
 
         seen: set[str] = set()
         by_file: dict[str, list[str]] = {}
@@ -223,8 +228,10 @@ class Project:
         entries = []
         for path in sorted((root / "text").glob("*.jsonl")):
             entries += read_lines(path.read_text(encoding="utf-8"), path.name)
+        g = root / "glossary.json"
+        glossary = _glossary(json.loads(g.read_text(encoding="utf-8"))) if g.exists() else {}
         return cls(root, meta["engine"], meta.get("game_dir", ""), meta.get("options", {}), entries,
-                   meta.get("members", []))
+                   meta.get("members", []), glossary)
 
     def export_translations(self, path: Path, user: str = "") -> int:
         """匯出譯文包（建議副檔名 .galtr）：只含有譯文或留言的條目，回傳條數。
@@ -237,9 +244,18 @@ class Project:
                  "comments": _canon(e.comments)}
                 for e in self.entries if e.target or e.comments]
         pack = {"format": FORMAT_VERSION, "kind": "galtl-translations", "engine": self.engine,
-                "exporter": user, "exported": now(), "entries": rows}
+                "exporter": user, "exported": now(), "entries": rows, "glossary": _glossary(self.glossary)}
         _write(Path(path), json.dumps(pack, ensure_ascii=False, indent=1) + "\n")
         return len(rows)
+
+
+def _glossary(g: dict) -> dict[str, list[dict[str, str]]]:
+    """正規化術語表：只留 terms / names、每項 src 非空，欄位補齊為字串。外來檔案（譯文包）也走這裡。"""
+    out = {}
+    for k in ("terms", "names"):
+        out[k] = [{"src": str(t.get("src", "")), "dst": str(t.get("dst", "")), "note": str(t.get("note", ""))}
+                  for t in (g or {}).get(k, []) if isinstance(t, dict) and t.get("src")]
+    return out
 
 
 def _write(path: Path, text: str) -> None:

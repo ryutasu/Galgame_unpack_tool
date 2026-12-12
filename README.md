@@ -74,6 +74,7 @@ Windows 免安裝版由 `.github/workflows/windows-release.yml` 用 PyInstaller 
 | `galtl/engines/` | 各引擎。目前是原本的抽取腳本（行為未改），用法見 [`galtl/engines/README.md`](galtl/engines/README.md) |
 | `galtl/gui/` | PySide6 視窗（`python -m galtl.gui`）：深色主題、開遊戲資料夾自動辨識引擎、場景清單（含進度）、原文/譯文對照表、遊戲畫面預覽（依 `Entry.meta` 的 bg/sprites/textbox 經 `Engine.resource()` 疊圖，避頭尾折行、超框標紅，可手動指定對話框底圖）、語音播放、專案設定（目標語言 `options.target_lang` = `zh-Hant`/`zh-Hans` 與引擎選項）、CSV 匯出匯入、另存備份、打包；解包/打包在背景執行緒跑。GUI 在專案資料夾另用 `work/`（引擎 work_dir）、`out/`（打包成品，每次打包會清空重建）、`preview.json`（預覽設定），三者不屬於 `galtl.project` 格式 |
 | `galtl/collab.py` | 多份譯文合併 `merge_many`：來源（專案資料夾／譯文包／漢化版遊戲）、衝突決議、存檔續作 |
+| `galtl/tools/mt.py` | 本機機翻：下載 llama-server 與 Sakura 7B GGUF 到 `%APPDATA%/galtl/mt`、啟動只聽 127.0.0.1 的服務、分批翻譯與檢查，結果標「機翻待校」（`machine`） |
 | `galtl/settings.py` | 使用者本機設定（目前使用者名稱），不進專案檔 |
 | `galtl/tools/` | 通用小工具；`fontgen.py` 借字字型產生器（`python -m galtl.tools.fontgen 字型 galtl_charmap.json -o out.ttf --family 名稱`，需 `pip install "galtl[font]"`；內建底字型從原始碼執行時要先跑 `python packaging/fetch_font.py` 下載，約 19 MB，不進倉庫；步驟見 [`galtl/engines/qlie/README.md`](galtl/engines/qlie/README.md)） |
 | `tests/` | pytest；`tests/test_engine.py` 裡的玩具引擎就是新引擎的寫法範例 |
