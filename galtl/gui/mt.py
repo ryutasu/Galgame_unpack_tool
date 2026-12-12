@@ -10,6 +10,7 @@ import shutil
 import threading
 from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, Signal
 from PySide6.QtWidgets import (
@@ -18,7 +19,6 @@ from PySide6.QtWidgets import (
     QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from galtl import settings
 
 MACHINE = "machine"           # 機翻待校
 ISSUES = "mt_issues"          # Entry.meta：檢查未過的原因（後端寫入）
@@ -32,6 +32,12 @@ STATE_TEXT = {"not_installed": "未安裝", "stopped": "未啟動", "starting": 
 
 def size_text(n: int) -> str:
     return "大小未知" if not n else f"{n / 2**30:.2f} GB" if n >= 2**30 else f"{n / 2**20:.0f} MB"
+
+
+def free_space(path: Path) -> int:
+    while not path.exists() and path.parent != path:  # 資料夾還沒建：看它所在的磁碟
+        path = path.parent
+    return shutil.disk_usage(path).free
 
 
 def state_text(status: dict) -> str:
@@ -67,10 +73,20 @@ class MtSettingsDialog(QDialog):
         self.info = QLabel(wordWrap=True, objectName="muted")
         self.download_btn = QPushButton("同意並下載", objectName="primary")
         self.start_btn, self.stop_btn = QPushButton("啟動"), QPushButton("停止")
+        self.where = QLabel(wordWrap=True)
+        self.where.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        move_btn, gguf_btn = QPushButton("變更位置…"), QPushButton("使用已下載的模型檔…")
+        move_btn.clicked.connect(lambda: self.choose_home())
+        gguf_btn.clicked.connect(lambda: self.choose_gguf())
         self.download_btn.clicked.connect(self.download)
         self.start_btn.clicked.connect(self.start)
         self.stop_btn.clicked.connect(lambda: (self.server.stop(), self.refresh()))
         form = QFormLayout()
+        place = QHBoxLayout()
+        place.addWidget(self.where, 1)
+        place.addWidget(move_btn)
+        place.addWidget(gguf_btn)
+        form.addRow("存放位置", place)
         form.addRow("顯示卡", self.gpu)
         form.addRow("外部服務位址", self.url)
         form.addRow("模型名稱", self.model)
@@ -101,17 +117,21 @@ class MtSettingsDialog(QDialog):
         local = self.backend.is_local(self.cfg())
         st = self.server.status()
         installed = st.get("state") != "not_installed"
-        files = self.backend.downloads(self.gpu.currentData())
+        cfg = self.cfg()
+        files = [f for f in self.backend.downloads(self.gpu.currentData())
+                 if not (cfg.model_path and f["kind"] == "model")]  # 自選模型檔：只需下載程式
         total = sum(f["size"] for f in files)
-        home = settings.config_dir()
-        free = shutil.disk_usage(home if home.exists() else home.parent).free
+        home = self.backend.home(cfg)
+        free = free_space(home)
+        model = f"\n模型檔：{cfg.model_path}（自選）" if cfg.model_path else ""
+        self.where.setText(f"{home}（剩餘 {size_text(free)}）" + ("" if cfg.home else "　建議位置，尚未選定") + model)
         n = sum(not f["size"] for f in files)
         unknown = f"（另有 {n} 個檔案大小未知）" if n else ""
         names = "\n".join(f"　・{f['name']}（{size_text(f['size'])}）" for f in files)
         self.info.setText(
             "外部服務：不下載也不啟動本機服務；翻譯時劇本原文會送到這個位址。" if not local else
             "本機模型已安裝。" if installed else
-            f"第一次使用需要下載下列檔案，共約 {size_text(total)}{unknown}，存到 {home / 'mt'}：\n{names}\n"
+            f"第一次使用需要下載下列檔案，共約 {size_text(total)}{unknown}，存到上面的存放位置：\n{names}\n"
             f"磁碟剩餘 {size_text(free)}。8 GB 顯存的顯示卡可以順跑。按「同意並下載」才會開始，可隨時取消。")
         self.gpu.setEnabled(local)
         self.download_btn.setVisible(local and not installed)
@@ -127,8 +147,36 @@ class MtSettingsDialog(QDialog):
         self.run_task("啟動本機翻譯服務（第一次約需一分鐘）", lambda step: self.server.start(),
                       lambda _: self.refresh())
 
+    def choose_home(self, folder=None) -> bool:
+        """選存放位置（只切換，不搬檔）；新位置沒有檔案就顯示未安裝。回傳 False 表示使用者取消。"""
+        if folder is None:
+            old = self.backend.home(self.cfg())
+            start = old if old.exists() else old.parent
+            folder = QFileDialog.getExistingDirectory(self, "選擇自動翻譯模型的存放資料夾（約需 5 GB）", str(start))
+        if not folder:
+            return False
+        self.server.stop()
+        self.base = replace(self.cfg(), home=folder)
+        self.base.save()
+        self.server.cfg = self.base
+        self.refresh()
+        return True
+
+    def choose_gguf(self, path=None):
+        path = path or QFileDialog.getOpenFileName(self, "選擇已下載的模型檔", "", "GGUF 模型 (*.gguf)")[0]
+        if not path:
+            return
+        self.server.stop()
+        self.model.setText(Path(path).stem)  # 模型名照檔名
+        self.base = replace(self.cfg(), model_path=path)
+        self.base.save()
+        self.server.cfg = self.base
+        self.refresh()
+
     def download(self):
         gpu = self.gpu.currentData()
+        if not self.cfg().home and not self.choose_home():  # 第一次下載前先讓使用者選位置，不預設塞進 C 槽
+            return
         self.cfg().save()
 
         def job(step):

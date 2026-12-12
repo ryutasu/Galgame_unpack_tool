@@ -314,13 +314,17 @@ class EntryModel(QAbstractTableModel):
             self.edited.emit()
 
 
+NAME_MAX = 12  # 狀態欄裡譯者名最多幾個字，再長以 … 截斷（提示顯示全名）
+
+
 def status_text(e: Entry) -> str:
     """狀態欄：狀態、譯者、留言數。"""
     s = STATUS_TEXT[e.status]
     if e.meta.get(mtui.ISSUES):
         s = "⚠ " + s
     if e.translator:
-        s += f"\n{e.translator}"
+        name = e.translator
+        s += "\n" + (name if len(name) <= NAME_MAX else name[:NAME_MAX - 1] + "…")
     if e.comments:
         s += f"\n留言 {len(e.comments)}"
     return s
@@ -1012,6 +1016,9 @@ class MainWindow(QMainWindow):
             f.addItem(n or "（未署名）", "=" + n)  # 加前綴：和「全部」的 None 區分，空字串也能選
         f.setCurrentIndex(max(f.findData(cur), 0))
         f.blockSignals(False)
+        if names != getattr(self, "translator_names", None):  # 多了新譯者（例如機翻）：狀態欄重新取寬
+            self.translator_names = names
+            self.fit_speaker_column()
 
     def apply_filter(self, *_):
         item = self.scenes.currentItem()
@@ -1341,7 +1348,11 @@ class MainWindow(QMainWindow):
         widest = lens[int(len(lens) * 0.95)] if lens else 2  # 少數長名字換行即可，不撐寬整欄
         self.fitting = True
         self.table.horizontalHeader().resizeSection(COL_SPEAKER, min(max(widest, 2), 6) * em + 24)
-        self.table.horizontalHeader().resizeSection(COL_STATUS, 5 * em)
+        # 狀態欄依內容（狀態、譯者名、「機翻：模型名」）取寬；譯者名已截在 NAME_MAX 字，不會無限撐寬
+        fm = QFontMetrics(f)
+        lines = {ln for e in (self.project.entries if self.project else []) for ln in status_text(e).split("\n")}
+        widest = max((fm.horizontalAdvance(ln) for ln in lines), default=0)
+        self.table.horizontalHeader().resizeSection(COL_STATUS, max(widest + 28, 5 * em))  # 28：儲存格左右留白
         self.fitting = False
 
     # ---- 預設版面：使用者拖過的分隔、欄寬、字級存在 QSettings，優先於預設 ----
