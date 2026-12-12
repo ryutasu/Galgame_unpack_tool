@@ -103,9 +103,19 @@ def test_bad_lines_split_and_left_empty(proj):
     finally:
         fake.close()
     assert out["1"] == ("早上好", [])
-    assert out["2"][0] == "" and "殘留假名" in out["2"][1]
+    assert out["2"] == ("ようこそ", ["殘留假名"])        # 軟性問題：保留譯文讓人照著改
     e2 = proj.entries[1]
-    assert (e2.status, e2.meta["mt_issues"]) == ("untranslated", out["2"][1])
+    assert (e2.status, e2.meta["mt_issues"]) == ("machine", ["殘留假名"])
+
+
+def test_hard_failures_left_empty(proj):
+    fake = Fake(lambda lines: "" if len(lines) == 1 else "只有一行")  # 行數不符 → 拆到單句 → 空白
+    try:
+        out = run(proj, fake)
+    finally:
+        fake.close()
+    assert all(t == "" for _, t, _ in out) and proj.entries[0].status == "untranslated"
+    assert out[0][2] == ["譯文空白"]
 
 
 def test_glossary_only_sent_when_present_and_checked(proj):
@@ -119,7 +129,7 @@ def test_glossary_only_sent_when_present_and_checked(proj):
         fake.close()
     user = fake.calls[0]["messages"][-1]["content"]
     assert "ユキ->由紀" in user and "魔法" not in user
-    assert proj.entries[2].target == ""   # 回「由纪来了」沒套用人名 → 檢查不過、留空
+    assert proj.entries[2].target == "由纪来了"   # 沒套用人名：保留譯文、記下原因
     assert "未套用：ユキ→由紀" in proj.entries[2].meta["mt_issues"]
 
 
@@ -135,7 +145,8 @@ def test_check_reasons():
 
 def test_context_and_convert(tmp_path):
     p = Project(tmp_path, "x", options={"target_lang": "zh-Hant"},
-                entries=[Entry("1", "前", "前譯", scene="s", status="translated"), Entry("2", "软件", scene="s")])
+                entries=[Entry("1", "前", "軟體", scene="s", status="translated"), Entry("2", "软件", scene="s")],
+                glossary={"terms": [{"src": "软件", "dst": "軟體", "note": ""}]})
     fake = Fake(good)
     try:
         list(mt.translate(p, p.entries, mt.Config(base_url=fake.url)))
@@ -144,7 +155,9 @@ def test_context_and_convert(tmp_path):
         fake.close()
     msgs = fake.calls[0]["messages"]
     assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]  # 前文脈絡
-    assert out[0][1] == "軟體"                                                   # 依目標語言轉繁體
+    assert msgs[2]["content"] == "软件"                    # 繁體脈絡轉回簡體再送模型
+    assert "软件->软件" in msgs[3]["content"]               # 術語譯文也轉簡體
+    assert out[0][1:] == ("軟體", [])   # 依目標語言轉繁體；「未套用」比對轉換後的結果
 
 
 def test_apply_never_overwrites_human():
@@ -202,3 +215,27 @@ def test_status_and_is_local(tmp_path, monkeypatch):
     cfg = mt.Config(batch=3, convert="s2t")
     cfg.save()
     assert mt.Config.load() == cfg
+
+
+def test_build_warns_about_machine_lines(tmp_path):
+    app = pytest.importorskip("galtl.gui.app", exc_type=ImportError)
+    from galtl import engine
+
+    class Noop(engine.Engine):
+        name = "test-mt-build"
+        @classmethod
+        def detect(cls, game_dir): return 0.0
+        def unpack(self, game_dir, work_dir): ...
+        def extract(self, work_dir): return []
+        def inject(self, work_dir, entries): ...
+        def repack(self, work_dir, out_dir): ...
+        def verify(self, work_dir): return []
+
+    engine.register(Noop)
+    try:
+        (tmp_path / "work").mkdir()
+        p = Project(tmp_path, "test-mt-build", entries=[Entry("1", "x", "y", status="machine"), Entry("2", "x")])
+        _, problems = app.build(p)
+        assert problems == ["還有 1 句是「機翻待校」，尚未人工校對"]
+    finally:
+        engine._REGISTRY.pop("test-mt-build", None)

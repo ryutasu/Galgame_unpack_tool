@@ -33,25 +33,27 @@ from .. import settings
 from ..project import Entry, Project, now
 
 # ---- 下載清單 ----
-# shortcut: llama.cpp 雜湊來源非官方（第三方升版 PR 列出的值），待實機確認；連得上時另外比對官方 release digest。
+# llama.cpp 四個檔的雜湊與大小已對官方 github.com 下載檔實算（2026-12-12）；連得上時另外比對官方 release digest。
+# shortcut: 模型（Hugging Face）的雜湊取自網頁顯示的 LFS sha256，尚未實機下載確認。
 LLAMA_TAG = "b12855"
 _GH = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/"
 _HF = "https://huggingface.co/SakuraLLM/Sakura-7B-Qwen2.5-v1.0-GGUF/resolve/main/"
 MODEL = "sakura-7b-qwen2.5-v1.0-iq4xs.gguf"
 FILES = {
-    "model": {"name": MODEL, "size": 4_250_000_000, "url": _HF + MODEL, "kind": "model",
+    "model": {"name": MODEL, "size": 4_250_000_000,  # 約略值（網頁顯示 4.25 GB）
+              "url": _HF + MODEL, "kind": "model",
               "sha256": "30e82ca13bc1e321f4f7b77459d533d483d46200522dc5c31eef9d2f2a6335d6"},
-    "cuda": {"name": f"llama-{LLAMA_TAG}-bin-win-cuda-12.4-x64.zip", "size": 0, "kind": "llama",
+    "cuda": {"name": f"llama-{LLAMA_TAG}-bin-win-cuda-12.4-x64.zip", "size": 371_663_148, "kind": "llama",
              "sha256": "09a3ed946303398a8b7d37833012d2df374d6284693b2f580dc02b00e3dd16a0"},
-    "cudart": {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 0, "kind": "llama",
+    "cudart": {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "size": 391_443_627, "kind": "llama",
                "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"},
-    "vulkan": {"name": f"llama-{LLAMA_TAG}-bin-win-vulkan-x64.zip", "size": 0, "kind": "llama",
+    "vulkan": {"name": f"llama-{LLAMA_TAG}-bin-win-vulkan-x64.zip", "size": 39_403_968, "kind": "llama",
                "sha256": "914ede435f4d4ef96879e72812df13cd2d92398a53643aea3489fde8d8d76efc"},
-    "cpu": {"name": f"llama-{LLAMA_TAG}-bin-win-cpu-x64.zip", "size": 0, "kind": "llama",
+    "cpu": {"name": f"llama-{LLAMA_TAG}-bin-win-cpu-x64.zip", "size": 25_421_182, "kind": "llama",
             "sha256": "1779f4a2536035a2e0e83d8c405705dc335e656962da28ad0e2696563c4d9959"},
 }
 for _f in FILES.values():
-    _f.setdefault("url", _GH + _f["name"])  # size 0 = 未知，以伺服器回報為準
+    _f.setdefault("url", _GH + _f["name"])
 BACKENDS = {"cuda": ["cuda", "cudart"], "vulkan": ["vulkan"], "cpu": ["cpu"]}
 
 Progress = Callable[[int, int], None]  # (已完成, 總數；0 = 未知)
@@ -277,6 +279,14 @@ def chat(cfg: Config, messages: list[dict]) -> str:
         return json.load(r)["choices"][0]["message"]["content"]
 
 
+def _to_model(cfg: Config, project: Project) -> Callable[[str], str]:
+    """把繁體譯文轉回簡體（餵給模型用）；不轉繁時原樣。"""
+    if _converter(cfg, project)("软件") == "软件":
+        return lambda s: s
+    import opencc
+    return opencc.OpenCC("tw2sp").convert
+
+
 def to_traditional(text: str, mode: str = "s2twp") -> str:
     import opencc
     return opencc.OpenCC(mode).convert(text)
@@ -332,14 +342,15 @@ def _encodable(c: str, encoding: str) -> bool:
 def translate(project: Project, entries: list[Entry], cfg: Config, progress: Progress | None = None,
               cancel: threading.Event | None = None, encoding: str | None = None,
               redo: bool = False) -> Iterator[tuple[Entry, str, list[str]]]:
-    """逐句 yield (entry, 譯文, 問題)。譯文空字串 = 檢查不過或失敗，原因在問題裡。
+    """逐句 yield (entry, 譯文, 問題)。譯文空字串 = 譯文空白、行數不符或服務錯誤；其他問題保留譯文並附原因。
 
     只翻未翻譯的句子（redo=True 時連機翻待校也重翻），依專案順序、同場景分批，附前文脈絡。
     呼叫端用 apply() 寫入，可隨時 cancel；已寫入的句子下次自然略過，所以能續翻。
     """
     glossary = project.glossary
-    terms = glossary.get("terms", []) + glossary.get("names", [])
     conv = _converter(cfg, project)
+    back = _to_model(cfg, project)  # Sakura 是簡體模型：繁體的脈絡與術語譯文先轉回簡體再送
+    terms = [{**t, "dst": back(t["dst"])} for t in glossary.get("terms", []) + glossary.get("names", [])]
     todo = {id(e) for e in entries if e.status == "untranslated" or (redo and e.status == "machine")}
     order = [e for e in project.entries if id(e) in todo] or [e for e in entries if id(e) in todo]
     pos = {id(e): i for i, e in enumerate(project.entries)}
@@ -351,7 +362,7 @@ def translate(project: Project, entries: list[Entry], cfg: Config, progress: Pro
         if not prev:
             return []
         return [{"role": "user", "content": _prompt([e.source.replace("\n", NL) for e in prev], [])},
-                {"role": "assistant", "content": "\n".join(e.target.replace("\n", NL) for e in prev)}]
+                {"role": "assistant", "content": "\n".join(back(e.target).replace("\n", NL) for e in prev)}]
 
     def run(batch: list[Entry]) -> Iterator[tuple[Entry, str, list[str]]]:
         if cancel is not None and cancel.is_set():
@@ -375,6 +386,8 @@ def translate(project: Project, entries: list[Entry], cfg: Config, progress: Pro
             half = len(batch) // 2
             yield from run(batch[:half])
             yield from run(batch[half:])
+        elif results and results[0][2] != ["譯文空白"]:
+            yield results[0]  # 單句只有軟性問題：保留譯文讓人照著改，問題記在 mt_issues
         else:
             yield batch[0], "", results[0][2] if results else [err or f"行數不符（{len(got)} 行）"]
 
