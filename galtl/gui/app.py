@@ -114,7 +114,11 @@ def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
     step("重新打包中…", None)
     eng.repack(work, out)
     step("往返校驗中…", None)
-    return out, eng.verify(work)
+    problems = eng.verify(work)
+    machine = sum(e.status == "machine" for e in p.entries)
+    if machine:  # 只提醒、不擋打包
+        problems.append(f"還有 {machine} 句是「機翻待校」，尚未人工校對")
+    return out, problems
 
 
 # ---- Entry.meta 立繪：字串，或 {"name", "x", "y"}（遊戲解析度像素，圖的左上角） ----
