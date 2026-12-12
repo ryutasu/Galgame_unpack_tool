@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -239,3 +240,19 @@ def test_build_warns_about_machine_lines(tmp_path):
         assert problems == ["還有 1 句是「機翻待校」，尚未人工校對"]
     finally:
         engine._REGISTRY.pop("test-mt-build", None)
+
+
+def test_home_and_own_model_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("GALTL_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert mt.home() == tmp_path / "cfg" / "mt"  # 從原始碼執行：退回 config_dir
+    monkeypatch.setattr(mt.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(mt.sys, "executable", str(tmp_path / "app" / "YumeTrans.exe"))
+    assert mt.home() == tmp_path / "app" / "mt"  # 打包版：exe 旁邊
+    cfg = mt.Config(home=str(tmp_path / "D"), model_path=str(tmp_path / "my.gguf"))
+    cfg.save()
+    assert mt.home() == tmp_path / "D" and mt.Server(cfg).model() == tmp_path / "my.gguf"
+    got = []
+    monkeypatch.setattr(mt, "download", lambda item, dest, *a: got.append((item["kind"], dest)) or dest / "x")
+    monkeypatch.setattr(mt.zipfile, "ZipFile", mock.MagicMock())
+    mt.setup("vulkan")
+    assert [k for k, _ in got] == ["llama"] and got[0][1] == tmp_path / "D" / "downloads"  # 自選模型不下載

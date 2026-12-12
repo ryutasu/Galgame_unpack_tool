@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -63,8 +64,17 @@ class Cancelled(Exception):
     pass
 
 
-def home() -> Path:
+def default_home() -> Path:
+    """建議的存放位置：打包版放在 YumeTrans.exe 旁的 mt（通常不在 C 槽的使用者資料夾）；從原始碼執行退回 config_dir。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "mt"
     return settings.config_dir() / "mt"
+
+
+def home(cfg: Config | None = None) -> Path:
+    """模型與 llama-server 的存放位置：Config.home，沒設就用 default_home()。"""
+    h = (cfg or Config.load()).home
+    return Path(h) if h else default_home()
 
 
 def downloads(backend: str = "cuda") -> list[dict]:
@@ -138,8 +148,11 @@ def download(item: dict, dest_dir: Path, progress: Progress | None = None,
 def setup(backend: str = "cuda", progress: Callable[[str, int, int], None] | None = None,
           cancel: threading.Event | None = None) -> None:
     """下載模型與 llama-server 並解壓。progress(檔名, 已完成, 總數)。"""
-    root = home()
+    cfg = Config.load()
+    root = home(cfg)
     for item in downloads(backend):
+        if item["kind"] == "model" and cfg.model_path:
+            continue  # 使用者自選的模型檔：不下載、不驗雜湊
         path = download(item, root / "downloads" if item["kind"] == "llama" else root,
                         (lambda d, t, n=item["name"]: progress(n, d, t)) if progress else None, cancel)
         if item["kind"] == "llama":
@@ -159,6 +172,8 @@ class Config:
     context: int = 4            # 附前幾句已譯脈絡
     convert: str = ""           # 簡繁轉換："" 依專案 target_lang（繁體用 s2twp）；或 none / s2t / s2tw / s2twp
     port: int = 18080
+    home: str = ""              # 存放位置；空 = default_home()
+    model_path: str = ""        # 使用者自選的 .gguf；空 = home 下的預設模型
 
     @classmethod
     def load(cls) -> Config:
@@ -187,15 +202,15 @@ class Server:
         self.cfg = cfg or Config.load()
         self.proc: subprocess.Popen | None = None
         self.error = ""
-        self.log = home() / "server.log"
+        self.log = home(self.cfg) / "server.log"
         atexit.register(self.stop)
 
     def exe(self) -> Path | None:
         name = "llama-server.exe" if os.name == "nt" else "llama-server"
-        return next(iter(sorted(home().glob(f"llama-{LLAMA_TAG}-{self.cfg.backend}/**/{name}"))), None)
+        return next(iter(sorted(home(self.cfg).glob(f"llama-{LLAMA_TAG}-{self.cfg.backend}/**/{name}"))), None)
 
     def model(self) -> Path:
-        return home() / MODEL
+        return Path(self.cfg.model_path) if self.cfg.model_path else home(self.cfg) / MODEL
 
     def _healthy(self) -> bool:
         try:
@@ -230,6 +245,8 @@ class Server:
         cmd = [str(exe), "-m", str(self.model()), "--host", "127.0.0.1", "--port", str(self.cfg.port),
                "-ngl", "999", "-c", "4096", "-np", "1"]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self.log = home(self.cfg) / "server.log"  # 存放位置可能在建立後才改
+        self.log.parent.mkdir(parents=True, exist_ok=True)
         with open(self.log, "w", encoding="utf-8") as log:
             self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
         end = time.monotonic() + timeout
