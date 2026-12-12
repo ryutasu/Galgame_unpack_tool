@@ -15,6 +15,8 @@ from __future__ import annotations
 import configparser
 import hashlib
 import re
+import struct
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
@@ -81,6 +83,94 @@ def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -
             if f.is_file() and (f.suffix.lower() in FONT_EXT or f.name.upper().startswith("OFL")):
                 out[f"lang/{lang}/fonts/{f.name}"] = f
     return out
+
+
+RT_ICON, RT_GROUP_ICON = 3, 14
+
+
+def read_icon(exe: Path) -> tuple[bytes, dict[int, bytes]] | None:
+    """exe 的主圖示（第一組 RT_GROUP_ICON）：(群組資料, {圖示 ID: 圖示資料})。不是 Windows 或讀不到時回傳 None。"""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.LoadLibraryExW.restype = wintypes.HMODULE
+    k.LoadLibraryExW.argtypes = [wintypes.LPCWSTR, wintypes.HANDLE, wintypes.DWORD]
+    k.FindResourceW.restype = wintypes.HANDLE
+    k.FindResourceW.argtypes = [wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p]
+    k.LoadResource.restype = wintypes.HANDLE
+    k.LoadResource.argtypes = [wintypes.HMODULE, wintypes.HANDLE]
+    k.LockResource.restype = ctypes.c_void_p
+    k.LockResource.argtypes = [wintypes.HANDLE]
+    k.SizeofResource.argtypes = [wintypes.HMODULE, wintypes.HANDLE]
+    k.FreeLibrary.argtypes = [wintypes.HMODULE]
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMODULE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+    k.EnumResourceNamesW.argtypes = [wintypes.HMODULE, ctypes.c_void_p, proc, ctypes.c_void_p]
+    mod = k.LoadLibraryExW(str(exe), None, 0x2 | 0x20)  # LOAD_LIBRARY_AS_DATAFILE | AS_IMAGE_RESOURCE：不執行
+    if not mod:
+        return None
+
+    def res(kind, name):
+        h = k.FindResourceW(mod, name, kind)
+        if not h:
+            return None
+        ptr, size = k.LockResource(k.LoadResource(mod, h)), k.SizeofResource(mod, h)
+        return ctypes.string_at(ptr, size) if ptr and size else None
+
+    try:
+        names = []
+
+        def first(m, t, name, lp):  # 只要第一組（主圖示），回傳 False 停止列舉
+            names.append(name if name < 0x10000 else ctypes.wstring_at(name))
+            return False
+        cb = proc(first)
+        k.EnumResourceNamesW(mod, RT_GROUP_ICON, cb, None)
+        if not names:
+            return None
+        group = res(RT_GROUP_ICON, names[0] if isinstance(names[0], int) else ctypes.c_wchar_p(names[0]))
+        if not group or len(group) < 6:
+            return None
+        count = struct.unpack_from("<H", group, 4)[0]
+        icons = {}
+        for i in range(count):
+            icon_id = struct.unpack_from("<H", group, 6 + i * 14 + 12)[0]
+            data = res(RT_ICON, icon_id)
+            if data is None:
+                return None
+            icons[icon_id] = data
+        return group, icons
+    finally:
+        k.FreeLibrary(mod)
+
+
+def copy_icon(src_exe: Path, dst_exe: Path) -> bool:
+    """把遊戲主程式的主圖示寫進啟動檔（成品裡的複本），讓檔案總管顯示同樣的圖示。只在 Windows 做，失敗回傳 False。"""
+    icon = read_icon(src_exe)
+    if not icon:
+        return False
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.BeginUpdateResourceW.restype = wintypes.HANDLE
+    k.BeginUpdateResourceW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL]
+    k.UpdateResourceW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD,
+                                  ctypes.c_char_p, wintypes.DWORD]
+    k.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    group, icons = icon
+    h = k.BeginUpdateResourceW(str(dst_exe), False)
+    if not h:
+        return False
+    ok = all(k.UpdateResourceW(h, RT_ICON, i, 0, d, len(d)) for i, d in icons.items()) and \
+        k.UpdateResourceW(h, RT_GROUP_ICON, 1, 0, group, len(group))
+    return bool(k.EndUpdateResourceW(h, not ok)) and bool(ok)
+
+
+def copy_icons(dest: Path, game: Path, lang: str) -> list[str]:
+    """多語言輸出：把遊戲主程式的圖示寫進這次放進 dest 的啟動檔。回傳沒改成的啟動檔名（保留原本圖示）。"""
+    exe = main_exe(game)
+    names = [f"{exe.stem}_{SUFFIX.get(code, code)}.exe" for code in dict.fromkeys(("ja", lang))]
+    return [n for n in names if not copy_icon(exe, Path(dest) / n)]
 
 
 def _rounded(code: str) -> Path | None:
