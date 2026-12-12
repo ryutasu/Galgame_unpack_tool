@@ -32,6 +32,7 @@ from typing import Callable, Iterator
 
 from .. import settings
 from ..project import Entry, Project, now
+from . import zhconv
 
 # ---- 下載清單 ----
 # llama.cpp 四個檔的雜湊與大小已對官方 github.com 下載檔實算（2026-12-12）；連得上時另外比對官方 release digest。
@@ -300,22 +301,16 @@ def _to_model(cfg: Config, project: Project) -> Callable[[str], str]:
     """把繁體譯文轉回簡體（餵給模型用）；不轉繁時原樣。"""
     if _converter(cfg, project)("软件") == "软件":
         return lambda s: s
-    import opencc
-    return opencc.OpenCC("tw2sp").convert
-
-
-def to_traditional(text: str, mode: str = "s2twp") -> str:
-    import opencc
-    return opencc.OpenCC(mode).convert(text)
+    return lambda s: zhconv.convert(s, zhconv.HANT, zhconv.HANS)
 
 
 def _converter(cfg: Config, project: Project) -> Callable[[str], str]:
     """Sakura 出簡體；專案目標是繁體就轉（預設 s2twp，含台灣用語）。轉換在檢查之前做。"""
-    mode = cfg.convert or ("s2twp" if project.options.get("target_lang") == "zh-Hant" else "none")
-    if mode == "none":
+    if not cfg.convert and project.options.get("target_lang") == zhconv.HANT:
+        return lambda s: zhconv.convert(s, zhconv.HANS, zhconv.HANT)
+    if cfg.convert in ("", "none"):
         return lambda s: s
-    import opencc
-    return opencc.OpenCC(mode).convert
+    return zhconv.opencc(cfg.convert)
 
 
 _KANA = re.compile(r"[ぁ-ゖァ-ヺ]")  # 不含長音符ー與中點・

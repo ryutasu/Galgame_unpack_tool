@@ -1,9 +1,9 @@
 """免轉區輸出：把相容元件（compat/）放進「輸出完整遊戲」的成品。
 
-成品配置（一份多語言）：
-    原版檔案（不覆蓋）、<代理名>.dll、galtl_locale.ini、<exe>_JP/_CHT/_CHS.exe 啟動檔、
-    fonts/（內建圓體 GalTL Rounded，見 packaging/build_rounded_font.py）、lang/<語言>/（這個專案的成品與 font/ 裡的字型）
-不同語言的專案依序輸出到同一個資料夾，就得到一份多語言版；ini 會合併，不覆蓋其他語言。
+成品配置（多語言：一次放繁體與簡體）：
+    原版檔案（不覆蓋，雙擊原版 exe 就是日文）、<代理名>.dll、galtl_locale.ini、<exe>_CHT/_CHS.exe 啟動檔、
+    fonts/（內建圓體 GalTL Rounded，見 packaging/build_rounded_font.py）、lang/<語言>/（該語言的成品與字型）
+既有的 ini 會合併，不覆蓋其他語言。
 單一語言版：ini 的 lang 寫死、不放啟動檔，雙擊原版 exe 就是該語言。
 
 元件二進位只在 Windows 版內附：建置時由 compat\\build.bat 產生，包成 compat_bin.zip
@@ -59,18 +59,23 @@ def main_exe(game: Path) -> Path | None:
     return max(exes, key=lambda p: p.stat().st_size, default=None)
 
 
-def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -> dict[str, Path]:
-    """要放進成品的元件檔案 {相對路徑: 來源}（不含 ini 與這個專案的成品）。"""
+def _langs(langs) -> list[str]:
+    return [langs] if isinstance(langs, str) else list(langs)
+
+
+def files(game: Path, engine_cls, langs, mode: str, font_dirs: dict[str, Path | None]) -> dict[str, Path]:
+    """要放進成品的元件檔案 {相對路徑: 來源}（不含 ini 與各語言的成品）。font_dirs = {語言: 專案的 font/}。"""
+    langs = _langs(langs)
     exe = main_exe(game)
     if exe is None:
         raise ValueError(f"在 {game} 找不到遊戲主程式（.exe）")
     bins = bin_dir()
     out = {engine_cls.compat_proxy: bins / engine_cls.compat_proxy}
     if mode == "multi":
-        for code in ("ja", lang):
+        for code in langs:
             out[f"{exe.stem}_{SUFFIX.get(code, code)}.exe"] = bins / LAUNCHER
     base = fontgen.BASE_DIR
-    for code in ("ja", lang) if mode == "multi" else (lang,):  # 預設字型私有載入，玩家不必安裝
+    for code in ["ja", *langs] if mode == "multi" else langs:  # 預設字型私有載入，玩家不必安裝
         f = _rounded(code)
         if f:
             out[f"fonts/{f.name}"] = f
@@ -78,8 +83,8 @@ def files(game: Path, engine_cls, lang: str, mode: str, font_dir: Path | None) -
         elif (base / fontgen.BASE_FONT).is_file():  # 從原始碼執行、沒建圓體時退回 Noto
             out[f"fonts/{fontgen.BASE_FONT}"] = base / fontgen.BASE_FONT
             out[f"fonts/{fontgen.BASE_LICENSE}"] = base / fontgen.BASE_LICENSE
-    if font_dir and font_dir.is_dir():  # 專案 font/ 的字型（借字字型或自備字型）只給這個語言私有載入
-        for f in sorted(font_dir.rglob("*")):
+    for lang, font_dir in font_dirs.items():  # 專案 font/ 的字型（借字字型或自備字型）只給該語言私有載入
+        for f in sorted(font_dir.rglob("*")) if font_dir and font_dir.is_dir() else []:
             if f.is_file() and (f.suffix.lower() in FONT_EXT or f.name.upper().startswith("OFL")):
                 out[f"lang/{lang}/fonts/{f.name}"] = f
     return out
@@ -166,10 +171,10 @@ def copy_icon(src_exe: Path, dst_exe: Path) -> bool:
     return bool(k.EndUpdateResourceW(h, not ok)) and bool(ok)
 
 
-def copy_icons(dest: Path, game: Path, lang: str) -> list[str]:
+def copy_icons(dest: Path, game: Path, langs) -> list[str]:
     """多語言輸出：把遊戲主程式的圖示寫進這次放進 dest 的啟動檔。回傳沒改成的啟動檔名（保留原本圖示）。"""
     exe = main_exe(game)
-    names = [f"{exe.stem}_{SUFFIX.get(code, code)}.exe" for code in dict.fromkeys(("ja", lang))]
+    names = [f"{exe.stem}_{SUFFIX.get(code, code)}.exe" for code in _langs(langs)]
     return [n for n in names if not copy_icon(exe, Path(dest) / n)]
 
 
@@ -183,8 +188,9 @@ def default_font(code: str) -> str:
     return f"GalTL Rounded {ROUNDED.get(code, 'TC')}" if _rounded(code) else NOTO.get(code, NOTO["zh-Hant"])
 
 
-def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_name: str = "") -> Path:
-    """寫入（或合併）成品的 galtl_locale.ini（UTF-16：日文字型名與鍵值才讀得對）。"""
+def write_ini(dest: Path, game: Path, engine_cls, langs, mode: str, fonts: dict[str, str] | None = None) -> Path:
+    """寫入（或合併）成品的 galtl_locale.ini（UTF-16：日文字型名與鍵值才讀得對）。fonts = {語言: 遊戲用字型名}。"""
+    langs, fonts = _langs(langs), fonts or {}
     path = Path(dest) / INI
     ini = configparser.ConfigParser(interpolation=None)
     ini.optionxform = str  # 保留大小寫：字型名是鍵
@@ -192,12 +198,12 @@ def write_ini(dest: Path, game: Path, engine_cls, lang: str, mode: str, font_nam
         ini.read(path, encoding="utf-16")
     engine_ini = getattr(engine_cls, "compat_ini", {})
     values = {"locale": {"codepage": engine_ini.get("locale", {}).get("codepage", "932"),
-                         "lang": lang if mode == "single" else ""},
+                         "lang": langs[0] if mode == "single" else ""},
               "launcher": {"exe": main_exe(game).name},
               # 日文盡量比照原版：原字型（如 MS Gothic）這台電腦有就照用，沒有（繁中、簡中 Windows 預設沒有）才換圓體
-              f"fonts.{lang}": {"*": font_name} if font_name else
-              {"?" if lang == "ja" else "*": default_font(lang)},
-              **({"fonts.ja": {"?": default_font("ja")}} if mode == "multi" and lang != "ja" else {})}
+              **{f"fonts.{lang}": {"*": fonts[lang]} if fonts.get(lang) else
+                 {"?" if lang == "ja" else "*": default_font(lang)} for lang in langs},
+              **({"fonts.ja": {"?": default_font("ja")}} if mode == "multi" and "ja" not in langs else {})}
     for sec, kv in [*engine_ini.items(), *values.items()]:
         if sec.startswith("fonts.") and ini.has_section(sec):
             ini.remove_section(sec)  # 字型整段重寫：舊的 * 留著會蓋過 ?
