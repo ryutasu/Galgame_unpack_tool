@@ -13,6 +13,7 @@ import fnmatch
 import json
 import shutil
 import time
+from collections import Counter
 import multiprocessing
 import os
 import pickle
@@ -34,13 +35,20 @@ from PySide6.QtWidgets import (
 )
 
 from galtl import engine, settings
+
+try:
+    from galtl.tools import mt as mt_backend
+except ImportError:  # 自動翻譯後端還沒裝或還沒合併：選單照樣有，按了說明
+    mt_backend = None
 from galtl.project import Entry, Project, merge
 from galtl.tools import compat as compat_tool
 
+from . import mt as mtui
 from . import theme
 from .preview import PreviewPanel
 
-STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
+STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變",
+               mtui.MACHINE: "機翻待校"}
 UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
 # 預設版面，依螢幕可用寬度（邏輯像素，已扣掉 Windows 系統縮放）自動選：
 # (名稱, 可用寬下限, 視窗寬高, 場景欄寬, 中間:預覽, 編輯區高, 字級 pt, 介面縮放)。尺寸都是套用該介面縮放後的邏輯像素。
@@ -241,7 +249,8 @@ class EntryModel(QAbstractTableModel):
         self.beginResetModel()
         self.rows = [e for e in self.all
                      if (scene is None or e.scene == scene)
-                     and (status is None or e.status == status)
+                     and (status is None or e.status == status
+                          or status == mtui.ISSUES_FILTER and bool(e.meta.get(mtui.ISSUES)))
                      and (translator is None or e.translator == translator)
                      and (not text or text in e.source or text in e.target or text in e.speaker)]
         self.endResetModel()
@@ -278,14 +287,18 @@ class EntryModel(QAbstractTableModel):
             return False
         return self.set_target(self.rows[index.row()], value)
 
-    def set_target(self, e: Entry, target: str) -> bool:
-        if not e.set_target(target, settings.user_name()):  # 同時記下譯者與時間
+    def set_target(self, e: Entry, target: str, status: str | None = None) -> bool:
+        if not e.set_target(target, settings.user_name(), status):  # 同時記下譯者與時間
             return False
+        self.changed(e)
+        return True
+
+    def changed(self, e: Entry):
+        """e 在模型外被改了（例如自動翻譯寫入）：重畫那一列並觸發自動儲存。"""
         r = next((i for i, x in enumerate(self.rows) if x is e), -1)  # 不用 index()：dataclass 會比內容
         if r >= 0:
             self.dataChanged.emit(self.index(r, 0), self.index(r, COL_STATUS))
         self.edited.emit()
-        return True
 
     def set_status(self, rows, status):
         for r in rows:
@@ -298,6 +311,8 @@ class EntryModel(QAbstractTableModel):
 def status_text(e: Entry) -> str:
     """狀態欄：狀態、譯者、留言數。"""
     s = STATUS_TEXT[e.status]
+    if e.meta.get(mtui.ISSUES):
+        s = "⚠ " + s
     if e.translator:
         s += f"\n{e.translator}"
     if e.comments:
@@ -310,6 +325,7 @@ def entry_details(e: Entry) -> str:
     if e.translator or e.updated:
         lines.append(f"譯者：{e.translator or '（未署名）'}　{e.updated.replace('T', ' ').rstrip('Z')}")
     lines += [f"{c['author'] or '（未署名）'}：{c['text']}" for c in e.comments]
+    lines += [f"⚠ {why}" for why in e.meta.get(mtui.ISSUES, [])]
     return "\n".join(lines)
 
 
@@ -567,6 +583,8 @@ class EditorPanel(QWidget):
         self.target = TargetEdit(objectName="target")
         self.target.setPlaceholderText("在此輸入譯文…（Enter 存入並跳下一句，Shift+Enter 換行）")
         self.next_btn = QPushButton("存入並下一句", objectName="primary", toolTip="Enter")
+        self.confirm_btn = QPushButton("確認譯文", toolTip="機翻沒問題：標為已翻譯（Ctrl+Shift+R）")
+        self.confirm_btn.hide()
         self.next_btn.clicked.connect(self.target.commit)
         # 前後文：同場景的上一句、下一句（原文 → 譯文），可選取複製
         self.prev_ctx, self.next_ctx, self.comments = (QLabel(objectName="context") for _ in range(3))
@@ -580,6 +598,7 @@ class EditorPanel(QWidget):
         foot = QHBoxLayout()
         foot.addWidget(QLabel("譯文", objectName="h2"))
         foot.addStretch()
+        foot.addWidget(self.confirm_btn)
         foot.addWidget(self.next_btn)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 8, 12, 12)
@@ -622,6 +641,7 @@ class MainWindow(QMainWindow):
         self.status_filter.addItem("全部狀態", None)
         for k, v in STATUS_TEXT.items():
             self.status_filter.addItem(v, k)
+        self.status_filter.addItem("⚠ 檢查未過", mtui.ISSUES_FILTER)
         self.translator_filter = QComboBox(toolTip="依譯者篩選")
         self.model = EntryModel()
         self.table = QTableView()
@@ -707,6 +727,14 @@ class MainWindow(QMainWindow):
         self.restore_user_layout()
         self.layout_group.actions()[LAYOUTS.index(self.layout)].setChecked(True)
         self.statusBar().showMessage("尚未開啟專案")
+        self.mt = mt_backend
+        self.mt_server = None
+        self.mt_model = ""
+        self.mt_worker: mtui.MtWorker | None = None
+        self.mt_bar = mtui.MtBar()
+        self.mt_bar.stop.clicked.connect(self.stop_translate)
+        self.statusBar().addPermanentWidget(self.mt_bar)
+        self.editor.confirm_btn.clicked.connect(lambda: self.confirm_targets())
 
     def build_actions(self):
         tb = QToolBar("主要", movable=False)
@@ -760,6 +788,13 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         act("輸出完整遊戲", "apply", lambda: self.export_game(),
             tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
+        tr_menu = self.menuBar().addMenu("翻譯")
+        act("自動翻譯", "translate", self.auto_translate, menu=tr_menu,
+            tip="用本機或外部模型翻譯未譯的句子，結果標為「機翻待校」")
+        act("確認譯文", "review", lambda: self.confirm_targets(), "Ctrl+Shift+R", menu=tr_menu, toolbar=False,
+            tip="把選取句子的機翻標為已翻譯，譯者改成你")
+        act("術語與人名表…", "options", self.edit_glossary, menu=tr_menu, toolbar=False)
+        act("自動翻譯設定…", "options", self.mt_settings, menu=tr_menu, toolbar=False, needs_project=False)
         act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
             "Ctrl+R", menu=edit_menu, toolbar=False)
@@ -1047,6 +1082,7 @@ class MainWindow(QMainWindow):
         ed.target.setPlainText(e.target)
         ed.target.blockSignals(False)
         ed.target.document().setModified(False)
+        ed.confirm_btn.setVisible(e.status == mtui.MACHINE)
 
     def show_comments(self, e: Entry):
         box = self.editor.comments
@@ -1111,13 +1147,135 @@ class MainWindow(QMainWindow):
             self.apply_filter()
         return dlg
 
+    # ---- 自動翻譯（後端 galtl.tools.mt；檢查、寫入規則都在後端） ----
+    def mt_ready(self) -> bool:
+        if self.mt is None:
+            QMessageBox.information(self, "自動翻譯", "這個版本還沒有自動翻譯元件。")
+            return False
+        if self.mt_server is None:
+            self.mt_server = self.mt.Server()
+        return True
+
+    def show_mt_state(self, extra=""):
+        cfg = mtui.load_cfg()
+        state = mtui.state_text(self.mt_server.status()) if self.mt.is_local(cfg) else "外部服務"
+        self.mt_bar.label.setText(f"機翻：{state}{extra}")
+
+    def mt_settings(self):
+        if not self.mt_ready():
+            return None
+        lang = self.project.options.get(LANG_KEY, "") if self.project else ""
+        dlg = mtui.MtSettingsDialog(self.mt, self.mt_server, self.run_task, lang, self)
+        dlg.exec()
+        self.show_mt_state()
+        return dlg
+
+    def edit_glossary(self):
+        speakers = Counter(e.speaker for e in self.project.entries if e.speaker)
+        dlg = mtui.GlossaryDialog(self.project.glossary, speakers, self)
+        if dlg.exec() == QDialog.Accepted and dlg.glossary() != self.project.glossary:
+            self.project.glossary = dlg.glossary()
+            self.mark_dirty()
+        return dlg
+
+    def auto_translate(self):
+        if not self.mt_ready():
+            return None
+        if self.mt_worker and self.mt_worker.isRunning():
+            self.statusBar().showMessage("自動翻譯進行中，可以先按右下角的「停止翻譯」", 4000)
+            return None
+        cfg = mtui.load_cfg()
+        item = self.scenes.currentItem()
+        scene = item.data(Qt.UserRole) if item and self.scenes.currentRow() > 0 else None
+        rows = self.selected_rows()
+        dlg = mtui.TranslateDialog(scene, len(rows), int(cfg.get("context_lines", 3)), self)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        self.commit_draft()
+        es = self.project.entries
+        pool = (es, [e for e in es if e.scene == scene], [self.model.rows[r] for r in rows])[dlg.scope()]
+        todo = [e for e in pool if dlg.wanted(e)]
+        if not todo:
+            self.statusBar().showMessage("這個範圍沒有需要翻譯的句子", 4000)
+            return None
+        cfg["context_lines"] = dlg.context.value()
+        if not self.mt.is_local(cfg) and QMessageBox.question(
+                self, "原文會送出", f"劇本原文會送到外部服務：\n{cfg.get('base_url')}\n\n確定要繼續嗎？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return None
+        if self.mt.is_local(cfg) and self.mt_server.status().get("state") not in ("running", "starting"):
+            try:
+                self.mt_server.start()
+            except Exception as err:
+                QMessageBox.critical(self, "無法啟動自動翻譯", f"{err}\n請到「翻譯 → 自動翻譯設定」查看。")
+                return None
+        self.mt_model = cfg.get("model", "")
+        w = self.mt_worker = mtui.MtWorker(self.mt, self.project, todo, cfg, self)
+        w.result.connect(self.on_mt_result)
+        w.progress.connect(lambda done, total: self.show_mt_state(f"　翻譯中 {done}/{total}"))
+        w.failed.connect(lambda msg: QMessageBox.critical(self, "自動翻譯失敗", msg))
+        w.finished.connect(self.on_mt_finished)
+        self.mt_bar.stop.show()
+        self.show_mt_state(f"　翻譯中 0/{len(todo)}")
+        w.start()
+        return w
+
+    def on_mt_result(self, e: Entry, text: str, issues: list):
+        if e is self.editing and self.editor.target.document().isModified():
+            return  # 使用者正在打這句：不蓋掉，之後再翻一次即可
+        if self.preview.canvas.overflows(text):
+            issues = [*issues, "超出對話框行數"]
+        self.mt.apply(e, text, issues, self.mt_model)  # 已有人工譯文時後端會跳過
+        self.model.changed(e)
+
+    def on_mt_finished(self):
+        self.mt_bar.stop.hide()
+        stopped = self.mt_worker.cancel.is_set()
+        self.show_mt_state("　已停止" if stopped else "　翻譯完成")
+        self.refresh_translators()
+
+    def stop_translate(self, wait=False):
+        w = self.mt_worker
+        if w and w.isRunning():
+            w.cancel.set()
+            if wait:
+                w.wait()
+
+    def confirm_targets(self, rows=None):
+        """把機翻待校標為已翻譯，譯者改成自己，meta 留一筆原本是哪個模型翻的。"""
+        self.commit_draft()
+        rows = self.selected_rows() if rows is None else rows
+        for e in [self.model.rows[r] for r in rows]:
+            if e.status == mtui.MACHINE:
+                e.meta[mtui.WAS_MACHINE] = e.translator
+                e.meta.pop(mtui.ISSUES, None)
+                self.model.set_target(e, e.target, "translated")
+
+    def mt_check(self, entries):
+        for e in entries:
+            issues = list(self.mt.check(e, e.target, self.project.glossary)) if self.mt else []
+            if self.preview.canvas.overflows(e.target):
+                issues.append("超出對話框行數")
+            if issues:
+                e.meta[mtui.ISSUES] = issues
+            else:
+                e.meta.pop(mtui.ISSUES, None)
+
     def commit_draft(self) -> bool:
         """把編輯框內容寫回目前這句；換句、存檔、打包、關窗前都會呼叫，打到一半的字不會丟。"""
         doc = self.editor.target.document()
         if self.editing is None or not doc.isModified():  # 沒打字就不寫回，免得蓋掉 CSV 匯入等外部修改
             return False
         doc.setModified(False)
-        return self.model.set_target(self.editing, self.editor.target.toPlainText())
+        e = self.editing
+        machine = e.translator if e.status == mtui.MACHINE else None
+        if not self.model.set_target(e, self.editor.target.toPlainText()):
+            return False
+        if machine is not None:  # 人改過機翻：變已翻譯、譯者是本人，留一筆原本是機翻
+            e.meta[mtui.WAS_MACHINE] = machine
+        if e.meta.get(mtui.ISSUES):
+            self.mt_check([e])  # 人改過就重新檢查
+        return True
 
     def commit_and_next(self):
         self.commit_draft()
@@ -1565,6 +1723,7 @@ class MainWindow(QMainWindow):
                 self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))
 
     def closeEvent(self, ev):
+        self.stop_translate(wait=True)
         if self.task and self.task.isRunning():
             if self.task.cancellable:
                 self.task.cancelled = True  # 輸出完整遊戲：下一個區塊就停，不必等整份複製完
