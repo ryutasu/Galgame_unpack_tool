@@ -775,3 +775,126 @@ def test_compat_ini_keeps_engine_codepage(tmp_path):
     ini.read(path, encoding="utf-16")
     assert ini["locale"]["codepage"] == "0" and ini["locale"]["redirect_w"] == "1"
     assert KiriKiriEngine.compat_proxy == "version.dll"
+
+
+class FakeMt:
+    """照 galtl.tools.mt 公開介面的假後端（Config、is_local 用真的）：每句譯成「譯」+原文，第一句回報一個檢查原因。"""
+    from galtl.tools.mt import Cancelled, Config, is_local
+    is_local = staticmethod(is_local)
+
+    def __init__(self):
+        self.state = "not_installed"
+        self.cfg = None
+
+    def Server(self, cfg):
+        self.cfg = cfg
+        return self
+
+    def status(self):
+        return {"state": self.state, "error": "", "log": ""}
+
+    def start(self):
+        self.state = "running"
+
+    def stop(self):
+        self.state = "stopped"
+
+    def downloads(self, backend):
+        return [{"name": "model.gguf", "size": 4_250_000_000, "url": "", "sha256": "", "kind": "model"}]
+
+    def setup(self, backend, progress, cancel):
+        progress("model.gguf", 1, 2)
+        progress("model.gguf", 2, 2)
+        self.state = "stopped"
+
+    def translate(self, project, entries, cfg, progress, cancel, encoding=None, redo=False):
+        todo = [e for e in entries if e.status == "untranslated" or redo and e.status == "machine"]
+        for i, e in enumerate(todo, 1):
+            if cancel.is_set():
+                raise self.Cancelled
+            yield e, "譯" + e.source, ["殘留假名"] if i == 1 else []
+            progress(i, len(todo))
+
+    def apply(self, e, text, issues, model):
+        if e.status not in ("untranslated", "machine"):
+            return False
+        e.target, e.status, e.translator = text, "machine", f"機翻：{model}"
+        e.meta["mt_issues"] = issues
+        return True
+
+    def check(self, e, text, glossary, encoding):
+        return []
+
+
+@pytest.fixture
+def mt_win(win, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+    from galtl.tools.mt import Config
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.Accepted)
+    Config().save()  # 不沿用其他測試的外部位址
+    win.mt = FakeMt()
+    return win
+
+
+def test_auto_translate_marks_machine_and_confirm(mt_win, qtbot):
+    from galtl.gui import mt as mtui
+    win = mt_win
+    win.scenes.setCurrentRow(0)
+    win.table.clearSelection()
+    win.model.setData(win.model.index(1, COL_TARGET), "人工譯文")
+    win.mt.state = "stopped"  # 已下載、未啟動：翻譯時在背景啟動
+    w = win.auto_translate()
+    qtbot.waitUntil(lambda: w.isFinished() and not win.mt_bar.stop.isVisible(), timeout=5000)
+    es = win.project.entries
+    assert [e.status for e in es] == ["machine", "translated", "machine"]
+    assert es[1].target == "人工譯文" and es[0].target == "譯" + es[0].source
+    assert win.isWindowModified() and "完成" in win.mt_bar.label.text() and win.mt.state == "running"
+    assert "機翻待校" in win.model.data(win.model.index(2, 4))
+    win.status_filter.setCurrentIndex(win.status_filter.findData(mtui.ISSUES_FILTER))
+    assert [e.id for e in win.model.rows] == [es[0].id]
+    assert win.model.data(win.model.index(0, 4)).startswith("⚠")
+    win.confirm_targets([0])
+    assert es[0].status == "translated" and es[0].meta[mtui.WAS_MACHINE].startswith("機翻")
+    assert mtui.ISSUES not in es[0].meta and es[0].translator == settings.user_name()
+    assert win.auto_translate() is None  # 全專案都有譯文了：沒有要翻的
+
+
+def test_auto_translate_warns_before_sending_to_external(mt_win):
+    from galtl.tools.mt import Config
+    Config(base_url="http://example.com/v1").save()
+    assert mt_win.auto_translate() is None  # 警告框按了「否」（no_modal 回 Discard）
+    assert all(e.status == "untranslated" for e in mt_win.project.entries)
+
+
+def test_mt_settings_download_then_start(mt_win, qtbot):
+    dlg = mt_win.mt_settings()
+    assert "3.96 GB" in dlg.info.text()  # 4.25e9 位元組
+    assert not dlg.download_btn.isHidden() and dlg.start_btn.isHidden()
+    mt_win.mt.state = "not_installed"
+    assert mt_win.auto_translate() is None  # 沒下載模型：提示先到設定下載
+    dlg.download()
+    qtbot.waitUntil(lambda: not dlg.download_btn.isVisible() and not dlg.start_btn.isHidden(), timeout=5000)
+    dlg.gpu.setCurrentIndex(1)
+    dlg.start_btn.click()
+    qtbot.waitUntil(lambda: "執行中" in dlg.status.text(), timeout=5000)
+    assert mt_win.mt.cfg.backend == "vulkan"
+    dlg.convert.setCurrentIndex(3)
+    dlg.accept()
+    from galtl.tools.mt import Config
+    assert Config.load().convert == "s2tw" and Config.load().backend == "vulkan"
+
+
+def test_glossary_dialog(mt_win, tmp_path):
+    from collections import Counter
+    from galtl.gui import mt as mtui
+    d = mtui.GlossaryDialog({"terms": [{"src": "先輩", "dst": "學長", "note": ""}]}, Counter({"綾": 3, "": 1}))
+    d.add_names(["綾"])
+    d.tables["names"].item(0, 1).setText("小綾")
+    want = {"terms": [{"src": "先輩", "dst": "學長", "note": ""}], "names": [{"src": "綾", "dst": "小綾", "note": ""}]}
+    assert d.glossary() == want
+    d.export_csv(str(tmp_path / "g.csv"))
+    d2 = mtui.GlossaryDialog({}, Counter())
+    d2.import_csv(str(tmp_path / "g.csv"))
+    assert d2.glossary() == want
+    d2.filter("學長")
+    assert not d2.tables["terms"].isRowHidden(0) and d2.tables["names"].isRowHidden(0)

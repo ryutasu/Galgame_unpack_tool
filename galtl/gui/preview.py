@@ -73,6 +73,10 @@ class GameCanvas(QWidget):
     def overflow(self) -> bool:
         return len(self.lines()) > self.max_lines
 
+    def overflows(self, text: str) -> bool:
+        """text 用目前的預覽設定（字型、文字寬度、行數上限）排版後是否超出對話框；自動翻譯的檢查用。"""
+        return len(wrap(text, QFontMetrics(self.text_font()), self.text_rect.width())) > self.max_lines
+
     def frame(self) -> tuple[QRect, QRect]:
         """(文字區域, 對話框) 的遊戲座標。"""
         ls = QFontMetrics(self.text_font()).lineSpacing()
