@@ -35,8 +35,9 @@ def self_test() -> int:
     from galtl.engines.bgi.engine import BgiEngine
     from galtl.tools import compat
     compat_ok = compat.available(BgiEngine) or not frozen  # 打包版要內附相容元件，從原始碼執行可以沒有
-    from galtl.tools import mt
-    opencc_ok = mt.to_traditional("软件") == "軟體"  # OpenCC 字典檔是資料檔，確認有打包進去
+    from galtl.tools import zhconv
+    opencc_ok = (zhconv.convert("软件", "zh-Hans", "zh-Hant") == "軟體"  # OpenCC 字典檔是資料檔，確認有打包進去
+                 and zhconv.convert("軟體", "zh-Hant", "zh-Hans") == "软件")
     MainWindow().close()
     print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base,
           "compat", compat_ok, "opencc", opencc_ok)

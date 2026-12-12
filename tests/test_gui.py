@@ -542,8 +542,18 @@ def test_tasks_do_not_overlap(win, qtbot):
     qtbot.waitUntil(win.pack_act.isEnabled, timeout=2000)
 
 
+def pick_items(compat_choice=None, **answers):
+    """QInputDialog.getItem 替身：輸出方式回答 compat_choice，其他（譯文語言、輸出語言）照 answers 或用預設值。"""
+    def get_item(parent, title, label, items, current=0, editable=False):
+        if title == "輸出完整遊戲":
+            return compat_choice, True
+        return answers.get(title, items[current]), True
+    return get_item
+
+
 def test_export_requires_fresh_output(win, qtbot, tmp_path, monkeypatch):
     warned, asked = [], []
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items())
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a[2]))
     assert win.export_game(tmp_path / "rel") is None and "打包" in warned[0]  # 沒有成品
     monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
@@ -560,6 +570,7 @@ def test_export_requires_fresh_output(win, qtbot, tmp_path, monkeypatch):
 
 def test_export_exclude_string_and_reextract_stops_on_save_error(win, qtbot, tmp_path, monkeypatch):
     win.project.options["export_exclude"] = "save"  # 表單沒加 [""] 時存成字串
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items())
     monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
     qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)  # 建專案的工作結束後按鈕才重新啟用（排隊的訊號）
     win.pack_act.trigger()
@@ -673,9 +684,8 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
         (tmp_path / lang / "font" / "GalTL Gothic.ttf").write_bytes(b"ttf")
         (tmp_path / lang / "font" / "安裝說明.txt").write_text("x", encoding="utf-8")  # 免轉區不需要安裝說明
         projects[lang] = out
-    export_game(game, projects["zh-Hant"], dest, compat={"engine": CompatEngine, "lang": "zh-Hant", "mode": "multi",
-                                                          "font": "GalTL Gothic"})
-    export_game(game, projects["zh-Hans"], dest, compat={"engine": CompatEngine, "lang": "zh-Hans", "mode": "multi"})
+    export_game(game, projects, dest, compat={"engine": CompatEngine, "mode": "multi",
+                                              "fonts": {"zh-Hant": "GalTL Gothic"}})
     assert (dest / "data01.arc").read_bytes() == b"original"  # 原版不覆蓋
     assert (dest / "lang/zh-Hant/data01.arc").read_bytes() == b"zh-Hant"
     assert (dest / "lang/zh-Hans/data01.arc").read_bytes() == b"zh-Hans"
@@ -685,7 +695,8 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
     assert (dest / "winmm.dll").read_bytes() == b"dll"
     assert {p.name for p in (dest / "fonts").iterdir()} == {
         "GalTLRounded-J.otf", "GalTLRounded-SC.otf", "OFL-ResourceHanRounded.txt", "NotoSansCJK-Regular.ttc", "OFL.txt"}
-    assert {p.name for p in dest.glob("Houkago_*.exe")} == {"Houkago_JP.exe", "Houkago_CHT.exe", "Houkago_CHS.exe"}
+    assert {p.name for p in dest.glob("Houkago_*.exe")} == {"Houkago_CHT.exe", "Houkago_CHS.exe"}  # 日文用原版 exe
+    assert (dest / "lang/zh-Hans/fonts/GalTL Gothic.ttf").is_file()
     raw = (dest / "galtl_locale.ini").read_bytes()
     assert raw[:2] == b"\xff\xfe"  # UTF-16LE + BOM：元件用 GetPrivateProfileStringW 讀
     ini = configparser.ConfigParser(interpolation=None)
@@ -698,7 +709,7 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
     assert dict(ini["fonts.ja"]) == {"?": "GalTL Rounded J"}  # 日文：系統有原字型就照用
 
     single = tmp_path / "single"
-    export_game(game, projects["zh-Hans"], single, compat={"engine": CompatEngine, "lang": "zh-Hans", "mode": "single"})
+    export_game(game, {"zh-Hans": projects["zh-Hans"]}, single, compat={"engine": CompatEngine, "mode": "single"})
     ini.read_string((single / "galtl_locale.ini").read_text(encoding="utf-16"))
     assert ini["locale"]["lang"] == "zh-Hans" and not list(single.glob("Houkago_*.exe"))
 
@@ -713,7 +724,7 @@ def test_export_dialog_offers_locale_free(win, qtbot, tmp_path, monkeypatch):
     win.pack_act.trigger()
     qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
     (Path(win.project.game_dir) / "game.exe").write_bytes(b"exe")
-    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (app.COMPAT_SINGLE, True))
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items(app.COMPAT_SINGLE))
     task = win.export_game(tmp_path / "rel")
     task.wait()
     qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
@@ -737,13 +748,59 @@ def test_export_locale_free_enables_engine_options(win, qtbot, tmp_path, monkeyp
     (win.project.root / "out" / "s01.lines").unlink()  # 重新打包後才會再出現
     (win.project.root / "out" / "keep.txt").write_text("x")  # 讓「已有成品」的檢查通過
     (Path(win.project.game_dir) / "game.exe").write_bytes(b"exe")
-    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (app.COMPAT_MULTI, True))
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items(app.COMPAT_MULTI))
     task = win.export_game(tmp_path / "rel")
     task.wait()
     qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
     lang = win.project.options.get(LANG_KEY, "zh-Hant")
     assert "免轉區需要重新打包" in asked and win.project.options["demo_opt"] is True
     assert (tmp_path / "rel" / "lang" / lang / "s01.lines").exists()
+
+
+def _packed(win, qtbot, monkeypatch, targets):
+    for e, t in zip(win.project.entries, targets):
+        e.set_target(t, "測試")
+    win.mark_dirty()
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: None)
+    qtbot.waitUntil(win.pack_act.isEnabled, timeout=5000)
+    win.pack_act.trigger()
+    qtbot.waitUntil(lambda: (win.project.root / "out" / "s01.lines").exists() and not win.task.isRunning(), timeout=5000)
+    (Path(win.project.game_dir) / "game.exe").write_bytes(b"exe")
+
+
+def test_export_bilingual_converts_without_touching_project(win, qtbot, tmp_path, monkeypatch):
+    """免轉區・繁簡雙語：偵測出譯文是簡體並同步 target_lang，另一種由 OpenCC 轉換，各自打包放 lang/<語言>/。"""
+    from galtl.gui import app
+    compat = _fake_compat(tmp_path, monkeypatch)
+    monkeypatch.setattr(compat, "available", lambda cls: True)
+    monkeypatch.setattr(LinesEngine, "compat_proxy", "winmm.dll", raising=False)
+    win.project.options[LANG_KEY] = "zh-Hant"
+    _packed(win, qtbot, monkeypatch, ["软件\\n网络", "鼠标"])
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items(app.COMPAT_MULTI))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)  # 連用語一起換
+    task = win.export_game(tmp_path / "rel")
+    task.wait()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
+    rel = tmp_path / "rel"
+    assert win.project.options[LANG_KEY] == "zh-Hans"
+    assert (rel / "lang/zh-Hans/s01.lines").read_text(encoding="utf-8").splitlines()[:2] == ["软件\\n网络", "鼠标"]
+    assert (rel / "lang/zh-Hant/s01.lines").read_text(encoding="utf-8").splitlines()[:2] == ["軟體\\n網路", "滑鼠"]
+    assert [e.target for e in win.project.entries[:2]] == ["软件\\n网络", "鼠标"]  # 專案譯文不變
+    assert {p.name for p in rel.glob("game_*.exe")} == {"game_CHT.exe", "game_CHS.exe"}
+    assert (rel / "game.exe").read_bytes() == b"exe" and (rel / "winmm.dll").is_file()
+
+
+def test_export_single_language_converts(win, qtbot, tmp_path, monkeypatch):
+    """一般輸出選了和譯文不同的語言：成品是轉換後的，只換字形時用詞不變。"""
+    _packed(win, qtbot, monkeypatch, ["軟體", "滑鼠"])
+    monkeypatch.setattr(QInputDialog, "getItem", pick_items(**{"輸出語言": "簡體中文"}))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)  # 只換字形
+    task = win.export_game(tmp_path / "rel")
+    task.wait()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=5000)
+    assert win.project.options[LANG_KEY] == "zh-Hant"
+    assert (tmp_path / "rel/s01.lines").read_text(encoding="utf-8").splitlines()[:2] == ["软体", "滑鼠"]
+    assert not (tmp_path / "rel/lang").exists()
 
 
 def test_compat_binaries_from_zip(tmp_path, monkeypatch):

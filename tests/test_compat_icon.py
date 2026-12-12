@@ -26,7 +26,7 @@ def test_copy_icons_reports_failure_without_raising(tmp_path):
     game, dest = tmp_path / "game", tmp_path / "out"
     game.mkdir(), dest.mkdir()
     (game / "Game.exe").write_bytes(b"MZ not a real exe")  # 沒有圖示資源
-    for n in ("Game_JP.exe", "Game_CHT.exe"):
+    for n in ("Game_CHT.exe", "Game_CHS.exe"):
         (dest / n).write_bytes(b"launcher")
-    assert compat.copy_icons(dest, game, "zh-Hant") == ["Game_JP.exe", "Game_CHT.exe"]
-    assert (dest / "Game_JP.exe").read_bytes() == b"launcher"
+    assert compat.copy_icons(dest, game, ["zh-Hant", "zh-Hans"]) == ["Game_CHT.exe", "Game_CHS.exe"]
+    assert (dest / "Game_CHT.exe").read_bytes() == b"launcher"

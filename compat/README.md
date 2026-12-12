@@ -29,12 +29,11 @@
 
 ```
 遊戲資料夾/
-  Houkago.exe            原版，不改
+  Houkago.exe            原版，不改（直接雙擊就是日文）
   （原版封包）            不改
   winmm.dll              相容元件
   galtl_locale.ini       設定（UTF-16LE，含 BOM）
-  Houkago_JP.exe         galtl_launcher.exe 的複本：檔名後綴決定語言
-  Houkago_CHT.exe
+  Houkago_CHT.exe        galtl_launcher.exe 的複本：檔名後綴決定語言（工具不再放 _JP，後綴仍認得）
   Houkago_CHS.exe
   fonts/                 隨附字型與授權文件（私有載入）
   lang/
@@ -103,7 +102,11 @@ exe=Houkago.exe       ; 啟動檔要啟動的原版執行檔
 
 ## 工具端整合
 
-Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE、KiriKiri）多三個選項：免轉區・多語言、免轉區・單一語言、一般。
+Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE、KiriKiri）多三個選項：免轉區・繁簡雙語、免轉區・單一語言、一般。
+輸出前會問「這份譯文是繁體還是簡體」（預設值依譯文用字自動偵測，並同步專案的 target_lang）。
+繁簡雙語一次輸出兩種中文：另一種由 OpenCC 自動轉換（`galtl/tools/zhconv.py`；繁→簡 tw2sp、簡→繁 s2twp，
+可選只換字形 t2s/s2t），以該語言的設定各自寫回、打包（專案裡的譯文不變，轉換的成品在專案的 `lang/<語言>/`）。
+單一語言與一般模式可選輸出語言，和譯文不同時同樣自動轉換。
 免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建圓體 GalTL Rounded）。
 字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
 MS Gothic 屬於 Windows 的「日文補充字型」，只有加了日文語言的 Windows 才有，繁中、簡中 Windows 預設沒有，
