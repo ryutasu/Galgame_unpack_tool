@@ -7,7 +7,7 @@ name = "galtl"
 version = "0.1.1"
 description = "Galgame 漢化工作站：解包、對照翻譯、預覽、重新打包"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["opencc>=1.4.2"]  # 機翻結果簡轉繁（galtl.tools.mt）
 
 [project.optional-dependencies]
 gui = ["PySide6", "fonttools"]

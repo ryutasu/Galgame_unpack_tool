@@ -40,7 +40,7 @@ from galtl.tools import compat as compat_tool
 from . import theme
 from .preview import PreviewPanel
 
-STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變"}
+STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變", "machine": "機翻待校"}
 UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
 # 預設版面，依螢幕可用寬度（邏輯像素，已扣掉 Windows 系統縮放）自動選：
 # (名稱, 可用寬下限, 視窗寬高, 場景欄寬, 中間:預覽, 編輯區高, 字級 pt, 介面縮放)。尺寸都是套用該介面縮放後的邏輯像素。

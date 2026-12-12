@@ -21,7 +21,7 @@ SAKURA = "#f4a6c0"    # 強調色
 SAKURA_DEEP = "#b8577a"
 DANGER = "#ff7b72"
 
-STATUS_COLOR = {"untranslated": "#7a7c9c", "translated": "#8fd8b5", "reviewed": "#9db8ff", "stale": "#ff9c8a"}
+STATUS_COLOR = {"untranslated": "#7a7c9c", "translated": "#8fd8b5", "reviewed": "#9db8ff", "stale": "#ff9c8a", "machine": "#e8c37a"}
 
 FONT_FAMILIES = ["Noto Sans TC", "Noto Sans CJK TC", "Microsoft JhengHei UI", "Microsoft JhengHei",
                  "PingFang TC", "Noto Sans CJK JP", "sans-serif"]

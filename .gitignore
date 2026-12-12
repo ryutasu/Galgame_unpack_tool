@@ -52,3 +52,5 @@ galtl/tools/compat_bin/
 galtl/tools/compat_bin.zip
 # 程式圖示
 !galtl/gui/icon.png
+glossary.json
+*.gguf

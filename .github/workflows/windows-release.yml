@@ -60,6 +60,7 @@ jobs:
           pyinstaller --noconfirm --windowed --name YumeTrans --icon packaging/yumetrans.ico
           --collect-submodules galtl --collect-data galtl
           --collect-submodules fontTools
+          --collect-all opencc
           --add-data "galtl/tools/fonts;galtl/tools/fonts"
           --add-data "galtl/tools/compat_bin.zip;galtl/tools"
           packaging/galtl_gui.py
