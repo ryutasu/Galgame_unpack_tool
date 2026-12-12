@@ -22,6 +22,7 @@ gdi.CreateCompatibleDC.restype = wintypes.HDC
 gdi.CreateCompatibleBitmap.restype = wintypes.HBITMAP
 gdi.SelectObject.restype = wintypes.HGDIOBJ
 gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+gdi.DeleteObject.argtypes = [wintypes.HGDIOBJ]  # 64 位元把手可能超過 32 位元，不宣告會 OverflowError
 
 
 class TEXTMETRICW(ctypes.Structure):
@@ -53,7 +54,7 @@ def ink(dc, face: str) -> int:
 def main(argv) -> int:
     fonts = Path(argv[1])
     text = charset_text()
-    dc = gdi.CreateCompatibleDC(None)
+    dc = wintypes.HDC(gdi.CreateCompatibleDC(None))  # 包成把手型別：傳給沒宣告參數的 GDI 函式也不會溢位
     noto = fonts / "NotoSansCJK-Regular.ttc"
     gdi.AddFontResourceExW(str(noto), FR_PRIVATE, None)
     ref = ink(dc, "Noto Sans CJK TC")
