@@ -105,11 +105,13 @@ class MtSettingsDialog(QDialog):
         total = sum(f["size"] for f in files)
         home = settings.config_dir()
         free = shutil.disk_usage(home if home.exists() else home.parent).free
+        n = sum(not f["size"] for f in files)
+        unknown = f"（另有 {n} 個檔案大小未知）" if n else ""
         names = "\n".join(f"　・{f['name']}（{size_text(f['size'])}）" for f in files)
         self.info.setText(
             "外部服務：不下載也不啟動本機服務；翻譯時劇本原文會送到這個位址。" if not local else
             "本機模型已安裝。" if installed else
-            f"第一次使用需要下載下列檔案，共約 {size_text(total)}，存到 {home / 'mt'}：\n{names}\n"
+            f"第一次使用需要下載下列檔案，共約 {size_text(total)}{unknown}，存到 {home / 'mt'}：\n{names}\n"
             f"磁碟剩餘 {size_text(free)}。8 GB 顯存的顯示卡可以順跑。按「同意並下載」才會開始，可隨時取消。")
         self.gpu.setEnabled(local)
         self.download_btn.setVisible(local and not installed)

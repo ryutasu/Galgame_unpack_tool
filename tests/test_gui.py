@@ -818,8 +818,9 @@ class FakeMt:
     def apply(self, e, text, issues, model):
         if e.status not in ("untranslated", "machine"):
             return False
-        e.target, e.status, e.translator = text, "machine", f"機翻：{model}"
         e.meta["mt_issues"] = issues
+        if text:  # 空譯文（服務錯誤等）只記原因
+            e.target, e.status, e.translator = text, "machine", f"機翻：{model}"
         return True
 
     def check(self, e, text, glossary, encoding):
@@ -857,6 +858,12 @@ def test_auto_translate_marks_machine_and_confirm(mt_win, qtbot):
     assert es[0].status == "translated" and es[0].meta[mtui.WAS_MACHINE].startswith("機翻")
     assert mtui.ISSUES not in es[0].meta and es[0].translator == settings.user_name()
     assert win.auto_translate() is None  # 全專案都有譯文了：沒有要翻的
+    es[2].target, es[2].status = "", "untranslated"
+    win.on_mt_result(es[2], "", ["服務錯誤"])  # 翻不出來：維持未翻譯，但標 ⚠ 與原因
+    win.status_filter.setCurrentIndex(0)
+    r = win.model.rows.index(es[2])
+    assert es[2].status == "untranslated" and win.model.data(win.model.index(r, 4)).startswith("⚠ 未翻譯")
+    assert "服務錯誤" in win.model.data(win.model.index(r, 4), Qt.ToolTipRole)
 
 
 def test_auto_translate_warns_before_sending_to_external(mt_win):
