@@ -14,7 +14,7 @@
 |---|---|
 | 封包 | `arc.py`：`write` 替換既有檔重建（不改時與原檔逐位元組相同，verify 用）；`write_patch` 建只含改動檔的新封包，雜湊沿用原封包的值、索引依雜湊排序 |
 | 搜尋順序 | exe 先找 `update*`、`fastdata*`，再 `scenario*`、`data*`…（見 `docs/locale-majiro.md`）；unpack 照這個順序取腳本 |
-| 成品 | `out/update.arc`（遊戲已有 `update*.arc` 時取更高編號），原封包不動；檔尾附 `GALTL-PATCHED` 標記，unpack 會略過自家補丁（`allow_patched` 時照解） |
+| 成品 | `out/update.arc`（遊戲已有 `update*.arc` 時取更高編號），原封包不動；檔案必須剛好在最後一個檔的結尾結束（exe 會檢查，多一個位元組就報損壞）。旁邊的 `galtl_patched.json` 記成品雜湊，unpack 據此略過自家補丁（`allow_patched` 時照解） |
 | 抽取 | 每個 `text`(0x840) 是一句；「【名字】」後接 `line` 的是說話人，名字另列 `_names#n`，譯一次套全部 |
 | 回寫 | `mjo_lib.rebuild`：換字串後重算相對跳轉（0x82c 等與 0x847）、`switch` 表、入口表與主入口，再重新加密 |
 | 中文 | CP932 沒有的字自動借字（同 BGI/QLIE），輸出 `galtl_charmap.json` |
