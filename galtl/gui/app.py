@@ -1042,7 +1042,7 @@ class MainWindow(QMainWindow):
         act("確認譯文", "review", lambda: self.confirm_targets(), "Ctrl+Shift+R", menu=tr_menu, toolbar=False,
             tip="把選取句子的機翻標為已翻譯，譯者改成你")
         act("術語與人名表…", "options", self.edit_glossary, menu=tr_menu, toolbar=False)
-        act("自動翻譯設定", "options", self.mt_settings, menu=tr_menu, needs_project=False, toolbar=False,
+        act("自動翻譯設定", "options", self.mt_settings, menu=tr_menu, needs_project=False,  # 使用者指定：工具列上緊鄰「自動翻譯」
             tip="下載本機模型、啟動服務、外部服務位址與繁簡轉換")
         act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
