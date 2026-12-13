@@ -4,7 +4,7 @@ work_dir 結構：
     majiro.json          解包記錄（遊戲目錄、各封包 sha1、腳本所在封包）
     orig/<名稱>.mjo       從封包解出的原始腳本（extract 永遠讀這裡，所以 id 穩定）
     scripts/<名稱>.mjo    inject 寫出的腳本（每次從 orig 重算）
-repack 把改過的腳本打成補丁封包 out_dir/update.arc（附 MARK，原封包不動）：exe 先找 update*.arc 再找 scenario.arc，
+repack 把改過的腳本打成補丁封包 out_dir/update.arc（原封包不動），旁邊放 galtl_patched.json 記下成品雜湊：exe 先找 update*.arc 再找 scenario.arc，
 遊戲已有別人的 update*.arc 時取更高的編號。unpack 依 exe 的搜尋順序取腳本，並略過本工具的補丁（allow_patched 時照解）。
 
 腳本裡本引擎看得懂的部分：
@@ -61,14 +61,25 @@ def _priority(stem: str) -> tuple[int, int] | None:
     return ARC_ORDER.index(m.group(1)), -int(m.group(2) or 0)
 
 
-def _patch_name(files: list[Path], ours: list[str]) -> str:
+def _patch_name(files: list[Path], ours: set[str]) -> str:
     """補丁封包名：update.arc；遊戲已有別人的 update*.arc 時取比它們都高的編號，搜尋時才會先找到我們的。"""
-    nums = [-_priority(f.stem)[1] for f in files if f.stem.lower().startswith("update") and f.stem.lower() not in ours]
+    nums = [-_priority(f.stem)[1] for f in files if f.stem.lower().startswith("update") and f.name.lower() not in ours]
     if not nums:
         return "update.arc"
     if max(nums) >= 12:
         raise ValueError("遊戲已經有 update12.arc，沒有更高的補丁編號可用")
     return f"update{max(nums) + 1}.arc"
+
+
+PATCHED = "galtl_patched.json"  # 同 BGI：本工具成品的清單 {"engine", "files": {檔名: sha1}}，隨遊戲交付
+
+
+def _ours(game_dir: Path) -> set[str]:
+    """遊戲資料夾裡本工具輸出的封包（檔名小寫）：清單裡 sha1 相符的，加上 v0.1.4 檔尾有舊標記的。"""
+    mark = game_dir / PATCHED
+    listed = json.loads(mark.read_text(encoding="utf-8")).get("files", {}) if mark.is_file() else {}
+    out = {n.lower() for n, h in listed.items() if (game_dir / n).is_file() and _sha1(game_dir / n) == h}
+    return out | {f.name.lower() for f in game_dir.glob("update*.arc") if marc.is_legacy_patch(f)}
 
 
 def _magic(path: Path) -> bytes:
@@ -152,14 +163,13 @@ class MajiroEngine(Engine):
         orig = work_dir / "orig"
         shutil.rmtree(orig, ignore_errors=True)
         orig.mkdir(parents=True)
-        arcs, scripts, seen, ours, index = [], {}, set(), [], {}
+        arcs, scripts, seen, index = [], {}, set(), {}
+        ours = _ours(game_dir)
         files = sorted((f for f in game_dir.glob("*.arc") if _priority(f.stem) and _magic(f) == marc.MAGIC),
                        key=lambda f: _priority(f.stem))
         for n, f in enumerate(files):
             self.report(f"解包 {f.name}", n / len(files))
-            if marc.is_patched(f):
-                ours.append(f.stem.lower())
-                if not self.options.get("allow_patched"):
+            if f.name.lower() in ours and not self.options.get("allow_patched"):
                     continue  # 自家補丁不當原檔，否則譯文會變成原文；allow_patched（collab.from_game 收回譯文）時照解
             entries = marc.read_index(f)
             for k, e in enumerate(entries):  # 預覽資源：同名取搜尋順序在前的
@@ -270,6 +280,8 @@ class MajiroEngine(Engine):
         name = state.get("patch", "update.arc")
         self.report(f"建立 {name}", 0.5)
         marc.write_patch(files, out_dir / name)
+        (out_dir / PATCHED).write_text(json.dumps({"engine": self.name, "files": {name: _sha1(out_dir / name)}},
+                                                  ensure_ascii=False, indent=1), encoding="utf-8")
         self.report("封包完成", 1.0)
 
     def verify(self, work_dir):
@@ -295,17 +307,19 @@ class MajiroEngine(Engine):
         sha = {a["name"]: a["sha1"] for a in state["arcs"]}
         with tempfile.TemporaryDirectory() as tmp:
             files = self._patch_files(work_dir, state)
-            if files:  # 補丁封包讀得回來、索引照雜湊排序（exe 用二分搜尋）、認得出是自家成品
+            if files:  # 補丁封包過得了 exe 的檢查、讀得回來
                 out = Path(tmp) / "patch.arc"
                 marc.write_patch(files, out)
-                idx = marc.read_index(out)
+                bad = marc.exe_problem(out)
+                if bad:
+                    problems.append(bad)
                 body = {n: b for n, _, b in files}
-                if ([e.hash for e in idx] != sorted(e.hash for e in idx) or not marc.is_patched(out)
-                        or any(marc.read(out, e) != body[e.name] for e in idx) or len(idx) != len(files)):
+                idx = marc.read_index(out)
+                if any(marc.read(out, e) != body[e.name] for e in idx) or len(idx) != len(files):
                     problems.append("補丁封包讀回不一致")
             for arc_name in sorted(set(state["scripts"].values())):
                 src = game_dir / arc_name
-                if marc.is_patched(src):
+                if arc_name.lower() in _ours(game_dir):
                     continue  # allow_patched 時腳本來自自家補丁，不是原檔
                 if _sha1(src) != sha.get(arc_name):
                     problems.append(f"{arc_name}：遊戲裡的檔案已被換成漢化後的版本，略過原樣重建檢查；不需要重新解包")

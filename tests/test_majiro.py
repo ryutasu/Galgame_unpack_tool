@@ -44,7 +44,7 @@ def build_arc(path: Path, files: dict[str, bytes]):
     for n in sorted(names):
         offs[n] = pos
         pos += len(files[n])
-    table = b"".join(struct.pack("<QII", 1000 - k, offs[names[i]], len(files[names[i]])) for k, i in enumerate(order))
+    table = b"".join(struct.pack("<QII", 100 + k, offs[names[i]], len(files[names[i]])) for k, i in enumerate(order))
     path.write_bytes(marc.MAGIC + struct.pack("<III", len(names), 0x1C + 16 * len(names), data_off) + table + blob
                      + b"".join(files[n] for n in sorted(names)))
 
@@ -83,6 +83,37 @@ def rc8(values, w=4, h=2):
     body = bytes(values[:1]) + bytes([len(values) - 5]) + bytes(values[1:-3]) + b"\x80"  # 最後 3 格：往回 1 複製 3
     pal = b"".join(bytes((i, i, i)) for i in range(256))
     return "六丁8_00".encode("cp932") + struct.pack("<III", w, h, len(body)) + pal + body
+
+
+def exe_opens(path) -> bool:
+    """照抄 exe 開 MajiroArcV3 時的檢查（三つの催眠.exe 0x455670，docs/locale-majiro.md），不過就報「ファイル[…]が破損しています」：
+    讀表頭 0x1C 與 16×檔數的索引 → 取 max(偏移＋大小) → 移到它前一個位元組讀 1 個要成功 → 再讀 1 個要讀不到（到檔尾）。"""
+    with open(path, "rb") as f:
+        head = f.read(0x1C)
+        if len(head) != 0x1C or head[:16] != marc.MAGIC:
+            return False
+        count = struct.unpack_from("<I", head, 16)[0]
+        table = f.read(16 * count)
+        if len(table) != 16 * count:
+            return False
+        end = max(struct.unpack_from("<II", table, 16 * i + 8)[0] + struct.unpack_from("<II", table, 16 * i + 8)[1]
+                  for i in range(count))
+        f.seek(end - 1)
+        return len(f.read(1)) == 1 and f.read(1) == b""
+
+
+def test_exe_check(tmp_path):
+    """補丁與原樣重建都要過 exe 的檢查；檔尾多一個位元組（v0.1.4 的標記）就會被判定損壞。"""
+    game = make_game(tmp_path)
+    assert exe_opens(game / "scenario.arc")
+    marc.write(game / "scenario.arc", {"start.mjo": build_mjo() + b"xx"}, tmp_path / "re.arc")
+    assert exe_opens(tmp_path / "re.arc") and marc.exe_problem(tmp_path / "re.arc") is None
+    marc.write_patch([("b.mjo", 5, b"bb"), ("a.mjo", 9, b"a")], tmp_path / "update.arc")
+    assert exe_opens(tmp_path / "update.arc") and marc.exe_problem(tmp_path / "update.arc") is None
+    legacy = tmp_path / "update1.arc"
+    legacy.write_bytes((tmp_path / "update.arc").read_bytes() + marc.LEGACY_MARK)
+    assert not exe_opens(legacy) and "損壞" in marc.exe_problem(legacy)
+    assert marc.is_legacy_patch(legacy)
 
 
 def make_game(tmp_path):
@@ -124,17 +155,19 @@ def test_roundtrip(tmp_path):
     eng.inject(work, entries)
     eng.repack(work, out)
     assert eng.verify(work) == []
-    assert sorted(p.name for p in out.iterdir()) == ["galtl_charmap.json", "update.arc"]  # 補丁，原封包不動
+    assert sorted(p.name for p in out.iterdir()) == ["galtl_charmap.json", "galtl_patched.json", "update.arc"]
     assert (game / "scenario.arc").read_bytes() == orig_arc
     assert shape((work / "scripts/start.mjo").read_bytes()) == shape((work / "orig/start.mjo").read_bytes())
     patch = marc.read_index(out / "update.arc")
-    assert [(e.name, e.hash) for e in patch] == [("start.mjo", 998)] and marc.is_patched(out / "update.arc")
+    assert [(e.name, e.hash) for e in patch] == [("start.mjo", 102)]
+    assert exe_opens(out / "update.arc") and marc.exe_problem(out / "update.arc") is None
 
     cmap = json.loads((out / "galtl_charmap.json").read_text(encoding="utf-8"))
     back = str.maketrans({v: k for k, v in cmap.items()})
     game2 = tmp_path / "game2"
     shutil.copytree(game, game2)
-    shutil.copy(out / "update.arc", game2 / "update.arc")
+    for f in ("update.arc", "galtl_patched.json"):  # 「輸出完整遊戲」把整個 out 放進遊戲資料夾
+        shutil.copy(out / f, game2 / f)
     # 漢化後的遊戲：預設略過自家補丁（讀到的還是原文），allow_patched 時讀得回譯文
     cls().unpack(game2, tmp_path / "w2")
     assert [e.source for e in cls().extract(tmp_path / "w2")][0] == "こんにちは"
@@ -158,7 +191,7 @@ def test_existing_update_arc(tmp_path):
     entries[0].target = "早安"
     eng.inject(work, entries)
     eng.repack(work, tmp_path / "out")
-    assert [p.name for p in (tmp_path / "out").iterdir()] == ["update1.arc"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["galtl_patched.json", "update1.arc"]
 
 
 def test_missing_char_kept(tmp_path):
