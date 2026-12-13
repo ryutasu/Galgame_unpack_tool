@@ -66,6 +66,8 @@ jobs:
           --add-data "galtl/tools/fonts;galtl/tools/fonts"
           --add-data "galtl/tools/compat_bin.zip;galtl/tools"
           packaging/galtl_gui.py
+      - run: cp LICENSE THIRD-PARTY-NOTICES.md dist/YumeTrans/
+        shell: bash
       - name: 冒煙測試（引擎、內附設定檔、預覽子行程、多媒體、借字字型、內建底字型、免轉區元件）
         shell: pwsh
         env:
