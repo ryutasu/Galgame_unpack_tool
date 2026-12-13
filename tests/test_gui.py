@@ -16,7 +16,7 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QToolBar  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QPushButton, QToolBar  # noqa: E402
 
 from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
@@ -895,9 +895,9 @@ class FakeMt:
     def downloads(self, backend):
         return [{"name": "model.gguf", "size": 4_250_000_000, "url": "", "sha256": "", "kind": "model"}]
 
-    def setup(self, backend, progress, cancel):
-        progress("model.gguf", 1, 2)
-        progress("model.gguf", 2, 2)
+    def install(self, item, backend, progress, cancel):
+        progress(1, 2)
+        progress(2, 2)
         self.state = "stopped"
 
     def translate(self, project, entries, cfg, progress, cancel, encoding=None, redo=False):
@@ -943,7 +943,8 @@ def test_auto_translate_marks_machine_and_confirm(mt_win, qtbot):
     assert [e.status for e in es] == ["machine", "translated", "machine"]
     assert es[1].target == "人工譯文" and es[0].target == "譯" + es[0].source
     assert win.isWindowModified() and "完成" in win.mt_bar.label.text() and win.mt.state == "running"
-    assert "機翻待校" in win.model.data(win.model.index(2, 4))
+    assert win.model.data(win.model.index(2, 4)) == "機翻待校"  # 不顯示模型名
+    assert "機翻：" in win.model.data(win.model.index(2, 4), Qt.ToolTipRole)
     win.status_filter.setCurrentIndex(win.status_filter.findData(mtui.ISSUES_FILTER))
     assert [e.id for e in win.model.rows] == [es[0].id]
     assert win.model.data(win.model.index(0, 4)).startswith("⚠")
@@ -977,9 +978,12 @@ def test_mt_settings_download_then_start(mt_win, qtbot, monkeypatch, tmp_path):
     assert not dlg.download_btn.isHidden() and dlg.start_btn.isHidden()
     mt_win.mt.state = "not_installed"
     assert mt_win.auto_translate() is None  # 沒下載模型：提示先到設定下載
-    dlg.download()  # 第一次下載前先選存放位置
+    dlg.download()  # 第一次下載前先選存放位置，然後開下載視窗
     assert len(picked) == 1 and Config.load().home == str(tmp_path / "D") and str(tmp_path / "D") in dlg.where.text()
     qtbot.waitUntil(lambda: not dlg.download_btn.isVisible() and not dlg.start_btn.isHidden(), timeout=5000)
+    qtbot.waitUntil(lambda: mt_win.downloads.complete() and mt_win.dl_btn.isHidden(), timeout=5000)
+    mt_win.downloads.hide()
+    assert mt_win.show_downloads() is mt_win.downloads  # 從狀態列叫回來
     dlg.gpu.setCurrentIndex(1)
     dlg.start_btn.click()
     qtbot.waitUntil(lambda: "執行中" in dlg.status.text(), timeout=5000)
@@ -1072,6 +1076,61 @@ def test_ui_strings_catalog():
     assert tr("儲存") == "保存" and tr("隨便的資料 儲存") == "隨便的資料 儲存"
 
 
+class SlowDownloads:
+    """假的 install：分 40 步「下載」，可被暫停；fail 裡的檔名第一次會失敗。"""
+    from galtl.tools.mt import Cancelled
+
+    def __init__(self, home):
+        self.home_dir, self.fail, self.done = home, set(), []
+
+    def home(self, cfg=None):
+        return self.home_dir
+
+    def install(self, item, backend, progress, cancel):
+        import time
+        if item["name"] in self.fail:
+            self.fail.discard(item["name"])
+            raise OSError("連線中斷")
+        for i in range(1, 41):
+            if cancel.is_set():
+                raise self.Cancelled
+            time.sleep(0.005)
+            progress(i * 100, 4000)
+        self.done.append(item["name"])
+
+
+def test_download_window_pause_retry_cancel(qtbot, tmp_path):
+    from galtl.gui import mt as mtui
+    fake = SlowDownloads(tmp_path)
+    fake.fail = {"b.zip"}
+    items = [{"name": "a.gguf", "size": 4000, "kind": "model"}, {"name": "b.zip", "size": 0, "kind": "llama"}]
+    w = mtui.DownloadWindow(fake, "cuda", items)
+    qtbot.addWidget(w)
+    finished = []
+    w.on_done.append(lambda: finished.append(1))
+    w.resume()
+    qtbot.waitUntil(lambda: w.done_bytes[0] > 0)
+    w.toggle_pause()  # 暫停：.part 由後端保留
+    qtbot.waitUntil(lambda: not w.running())
+    assert w.states[0] == "已暫停" and w.pause_btn.text() == "繼續" and "已暫停" in w.status_text()
+    w.toggle_pause()  # 繼續
+    qtbot.waitUntil(lambda: w.states[1].startswith("失敗"), timeout=5000)
+    assert w.states[0] == "完成" and "連線中斷" in w.states[1] and not w.retry_btn.isHidden()
+    assert w.table.item(0, 1).text() and w.table.cellWidget(0, 2).value() == 1000
+    w.retry_btn.click()
+    qtbot.waitUntil(lambda: w.complete(), timeout=5000)
+    assert fake.done == ["a.gguf", "b.zip"]  # 重試從失敗的那一項接著下載，不重下已完成的
+    assert finished == [1] and w.status_text() == "模型下載完成" and not w.cancel_btn.isEnabled()
+
+    (tmp_path / "downloads").mkdir()
+    (tmp_path / "downloads" / "c.zip.part").write_bytes(b"x")
+    w2 = mtui.DownloadWindow(fake, "cuda", [{"name": "c.zip", "size": 0, "kind": "llama"}])
+    qtbot.addWidget(w2)
+    w2.resume()
+    w2.cancel_all()  # 取消：停止並刪掉暫存檔
+    assert not (tmp_path / "downloads" / "c.zip.part").exists() and w2.states == ["已取消"]
+
+
 def test_export_font_check_lists_missing_chars(win, tmp_path, monkeypatch):
     """選了字型後用字型檔檢查譯文（轉換後的另一種中文也查），缺字列出字與句數，選「否」回去重選。"""
     from galtl.gui import app
@@ -1089,3 +1148,28 @@ def test_export_font_check_lists_missing_chars(win, tmp_path, monkeypatch):
     assert len(asked) == 1 and "繁體中文（Tiny Test）缺 1 個字：軟（2 句）" in asked[0] and "簡體中文" not in asked[0]
     assert compat["fonts"] == {"zh-Hant": "GalTL Rounded TC", "zh-Hans": "Tiny Test"}
     assert compat["font_files"] == {"zh-Hans": [font]}
+
+
+def test_ui_language_download_window(qtbot, tmp_path):
+    from galtl.gui import i18n
+    from galtl.gui import mt as mtui
+    assert i18n.install(QApplication.instance(), i18n.HANS)
+    try:
+        fake = SlowDownloads(tmp_path)
+        fake.fail = {"b.zip"}
+        w = mtui.DownloadWindow(fake, "cuda", [{"name": "b.zip", "size": 0, "kind": "llama"}])
+        qtbot.addWidget(w)
+        w.show()
+        heads = [w.table.horizontalHeaderItem(i).text() for i in range(w.table.columnCount())]
+        assert heads == ["文件", "大小", "进度", "速度", "剩余时间", "状态"]
+        assert w.table.item(0, 1).text() == "大小未知" and w.table.item(0, 5).text() == "等待中"
+        w.resume()
+        qtbot.waitUntil(lambda: not w.running())
+        assert w.table.item(0, 5).text() == "失败：連線中斷"  # 錯誤原因是資料，不轉
+        assert w.retry_btn.text() == "重试" and w.windowTitle() == "下载自动翻译模型"
+        assert w.status_text() == "模型下載失敗"  # 內部狀態仍是原文；顯示時才轉
+        btn = QPushButton()
+        btn.setText(w.status_text())  # 狀態列按鈕經 setter 轉換
+        assert btn.text() == "模型下载失败"
+    finally:
+        i18n.uninstall()

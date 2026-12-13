@@ -34,6 +34,9 @@ Progress = Callable[[str, "float | None"], None]
 
 from .project import Entry
 
+# repack 沒有東西可打包時的錯誤訊息（GUI 會直接顯示給使用者）
+NOTHING_TO_PACK = "沒有任何譯文可以打包：請先翻譯至少一句（和原文相同的譯文不算）"
+
 
 class Engine(ABC):
     name: str = ""          # 唯一識別，例如 "kirikiri"、"bgi"

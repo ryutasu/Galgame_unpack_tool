@@ -379,7 +379,7 @@ def status_text(e: Entry) -> str:
     s = STATUS_TEXT[e.status]
     if e.meta.get(mtui.ISSUES):
         s = "⚠ " + s
-    if e.translator:
+    if e.translator and e.status != mtui.MACHINE:  # 機翻只顯示「機翻待校」，模型名在提示裡
         name = e.translator
         s += "\n" + (name if len(name) <= NAME_MAX else name[:NAME_MAX - 1] + "…")
     if e.comments:
@@ -865,6 +865,11 @@ class MainWindow(QMainWindow):
         self.mt_bar = mtui.MtBar()
         self.mt_bar.stop.clicked.connect(self.stop_translate)
         self.statusBar().addPermanentWidget(self.mt_bar)
+        self.downloads: mtui.DownloadWindow | None = None
+        self.dl_btn = QPushButton(toolTip="叫出下載視窗")
+        self.dl_btn.clicked.connect(lambda: self.show_downloads())
+        self.dl_btn.hide()
+        self.statusBar().addPermanentWidget(self.dl_btn)
         self.editor.confirm_btn.clicked.connect(lambda: self.confirm_targets())
 
     def build_actions(self):
@@ -917,15 +922,16 @@ class MainWindow(QMainWindow):
         act("重新解包", "refresh", self.reextract, tip="重新解包與抽取，保留已翻的譯文")
         tb.addSeparator()
         file_menu.addSeparator()
-        act("輸出完整遊戲", "apply", lambda: self.export_game(),
-            tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
+        export_act = act("輸出完整遊戲", "apply", lambda: self.export_game(), toolbar=False,  # 放工具列最右側
+                         tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
         tr_menu = self.menuBar().addMenu("翻譯")
         act("自動翻譯", "translate", self.auto_translate, menu=tr_menu,
             tip="用本機或外部模型翻譯未譯的句子，結果標為「機翻待校」")
         act("確認譯文", "review", lambda: self.confirm_targets(), "Ctrl+Shift+R", menu=tr_menu, toolbar=False,
             tip="把選取句子的機翻標為已翻譯，譯者改成你")
         act("術語與人名表…", "options", self.edit_glossary, menu=tr_menu, toolbar=False)
-        act("自動翻譯設定…", "options", self.mt_settings, menu=tr_menu, toolbar=False, needs_project=False)
+        act("自動翻譯設定", "options", self.mt_settings, menu=tr_menu, needs_project=False,
+            tip="下載本機模型、啟動服務、外部服務位址與繁簡轉換")
         act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
             "Ctrl+R", menu=edit_menu, toolbar=False)
@@ -975,6 +981,8 @@ class MainWindow(QMainWindow):
         tb.addAction(self.pack_act)
         tb.widgetForAction(self.pack_act).setObjectName("primary")
         self.project_actions.append(self.pack_act)
+        tb.addSeparator()
+        tb.addAction(export_act)
 
     # ---- 開專案 ----
     def ask_game(self):
@@ -1306,11 +1314,34 @@ class MainWindow(QMainWindow):
     def mt_settings(self):
         if not self.mt_ready():
             return None
-        dlg = mtui.MtSettingsDialog(self.mt, self.mt_server, self.run_task, self)
+        dlg = mtui.MtSettingsDialog(self.mt, self.mt_server, self.run_task, self.show_downloads, self)
         dlg.exec()
         self.mt_ready()
         self.show_mt_state()
         return dlg
+
+    def show_downloads(self, gpu=None, on_done=None):
+        """叫出下載視窗；沒有進行中的下載就依 gpu 建一個並開始下載。關掉視窗下載照常在背景進行。"""
+        w = self.downloads
+        if gpu and (w is None or not w.running() and (w.complete() or w.gpu != gpu)):
+            cfg = self.mt.Config.load()
+            items = [f for f in self.mt.downloads(gpu) if not (cfg.model_path and f["kind"] == "model")]
+            w = self.downloads = mtui.DownloadWindow(self.mt, gpu, items, self)
+            w.changed.connect(self.show_download_state)
+            w.on_done.append(lambda: self.mt_ready() and self.show_mt_state())
+            w.resume()
+        if w is None:
+            return None
+        if on_done:
+            w.on_done.append(on_done)
+        w.show()
+        w.raise_()
+        return w
+
+    def show_download_state(self):
+        w = self.downloads
+        self.dl_btn.setText(w.status_text())
+        self.dl_btn.setVisible(not w.complete())
 
     def edit_glossary(self):
         speakers = Counter(e.speaker for e in self.project.entries if e.speaker)
@@ -1977,6 +2008,9 @@ class MainWindow(QMainWindow):
         if not self.confirm_discard():
             ev.ignore()
             return
+        if self.downloads and self.downloads.running():  # 停下載；.part 留著，下次續傳
+            self.downloads.worker.cancel.set()
+            self.downloads.worker.wait()
         self.loader.shutdown()
         self.save_user_layout()
         super().closeEvent(ev)

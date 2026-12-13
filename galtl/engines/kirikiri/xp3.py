@@ -52,7 +52,10 @@ class Xp3Error(Exception):
 #     key = ((((adler >> shift) & 0xff) + add) & 0xff) ^ (0xff if inv else 0)
 # 例：催眠日記本編 shift=3；特典CD 為 ~(x ^ ((adler & 0xff) + 1))，即 shift=0, add=1, inv=True。
 # adler32 正好是驗證：解出來的 adler 對得上才算猜中，所以可以自動偵測、不用寫死。
+# 另有整包固定 1 位元組的寫法 {'const': k}；操心術+ 的條目標了加密旗標但內容是明文，即 const 0。
 def filter_key(filt, adler):
+    if 'const' in filt:
+        return filt['const']
     return ((((adler >> filt['shift']) & 0xff) + filt['add']) & 0xff) ^ (0xff if filt['inv'] else 0)
 
 
@@ -62,7 +65,7 @@ def apply_filter(filt, data, adler):
 
 
 FILTER_CANDIDATES = [{'shift': s, 'add': a, 'inv': i}
-                     for s in range(25) for a in (0, 1) for i in (False, True)]
+                     for s in range(25) for a in (0, 1) for i in (False, True)] + [{'const': k} for k in range(256)]
 
 
 class Entry:

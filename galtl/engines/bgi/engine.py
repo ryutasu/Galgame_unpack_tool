@@ -34,7 +34,7 @@ import json
 import struct
 from pathlib import Path
 
-from ...engine import Engine, register
+from ...engine import NOTHING_TO_PACK, Engine, register
 from ...project import Entry
 import hashlib
 from collections import Counter
@@ -451,6 +451,8 @@ class BgiEngine(Engine):
             (out_dir / "charmap.tsv").write_text(bgi_inject.charmap_table(cmap), encoding="utf-8")
             (out_dir / "galtl_charmap.json").write_text(json.dumps(cmap, ensure_ascii=False, indent=1), encoding="utf-8")
         made = list(record["arcs"]) + record["loose"]
+        if not made:
+            raise ValueError(NOTHING_TO_PACK)
         if made:  # 隨遊戲交付的標記：之後誤拿漢化版建專案時 unpack 會認出來
             (out_dir / PATCHED).write_text(json.dumps(
                 {"engine": self.name, "files": {n: _sha1(out_dir / n) for n in made}}, ensure_ascii=False, indent=1),

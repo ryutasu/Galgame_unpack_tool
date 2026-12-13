@@ -1,4 +1,42 @@
-# yuris — YU-RIS 引擎（`.ybn` / `.ypf`）
+# yuris — YU-RIS 引擎（`.ypf` / `.ybn`）
+
+GUI 引擎 `yuris`：`engine.py`（Engine 外掛）、`ypf.py`（YPF 封包讀寫）、`ybn.py`（YSCM / YSTL / YSTB 解析與回寫）。
+純標準庫，不需要 yuri。
+
+## 支援範圍
+
+| 項目 | 內容 |
+|---|---|
+| 封包 | YPF 版本 477–499（64 位元偏移、MurmurHash2 檔名與資料雜湊）；實測 0x1DF（479） |
+| 腳本 | YSTB 300 版以後；XOR 金鑰預設 `d3 6f ac 96`，不對時用行號段自動猜，也可在 `options.key` 指定 |
+| 可翻譯 | `WORD` 指令（一句台詞/旁白；`名字「台詞」` 拆出說話人）、E-ris 選項 `GOSUB[#="ES.SEL.SET" PSTR…]` 的字串 |
+| 腳本範圍 | 預設只收原始碼路徑含 `\scenario` 的腳本（`options.scripts` 可改）；都沒命中時收全部含台詞的腳本 |
+| 打包 | 重建同名 `ysbin.ypf`（依遊戲內相對路徑輸出，例如 `out/pac/ysbin.ypf`）：原檔整份照抄、改過的腳本接在檔尾並改索引；不改譯文時逐位元組相同 |
+| 免轉區 | exe 靜態匯入 `version.dll`，用 version.dll 代理；存檔資料夾 `savedata` 待實機確認 |
+
+實測（Ｍ.Ｃ.催眠研究 case真志保）：ysbin.ypf 180 檔、173 個 YSTB 全部解析且原樣重建一致；
+劇本 57 個腳本、17,456 條（旁白 10,452、台詞 6,970、選項 20、說話人 14），解包約 0.3 秒。
+
+## 格式重點
+
+- YPF 索引的檔名長度要先 XOR 0xFF 再查換位表（`ypf.NAME_LEN`），檔名每位元組 XOR 0xFF。
+- 資料之間有約 1 KB 的亂數填充，所以重建不重排，只在檔尾追加改過的檔。檔尾加 `GALTL-PATCHED\0`
+  標記，解包時拒絕漢化後的封包（`allow_patched` 可略過）。
+- YSTB 的參數段每筆 12 位元組，資料段依參數順序連續排放；回寫時重排資料段並更新偏移。
+  `IF`/`ELSE`（3 參數）、`LOOP` 只有第一個參數指向資料段，`RETURNCODE` 不指向。
+- 一個 `WORD` 就是一行，譯文的換行會被拿掉；選項字串裡和引號相同的字改成全形。
+- 腳本 id 用 `yst_list.ybn` 記的原始碼路徑（例如 `data/script/userscript/scenario/hare01.txt#12`），
+  `#` 後是腳本內第幾個可翻譯單元；回寫不改單元數，所以漢化後重抽 id 不變。
+
+## 待辦
+
+- 預覽：`MAC.BG` 等巨集參數已看得到背景名，但測試遊戲只給了 ysbin / se / cgsys 三個封包，背景與立繪封包待補。
+- 使用者實機確認：漢化後能否正常顯示、選項、存讀檔、免轉區。
+
+---
+
+# 舊工具（yuri 反編譯，保留參考）
+
 
 ## 用在哪
 

@@ -19,7 +19,9 @@ import sys
 import zlib
 from dataclasses import dataclass
 
-_TAG = r'\[(?!\[)[^\]]*\]'
+# 標籤內容：引號裡的 ] 不算結尾（如 rule="&tf.a[0]"）；引號不成對時退回到第一個 ]
+_BODY = r'(?:(?:"[^"\n]*"|\'[^\'\n]*\'|[^\]"\'\n])*(?=\])|[^\]]*)'
+_TAG = r'\[(?!\[)' + _BODY + r'\]'
 _TRAIL = re.compile(r'\s*(?:%s\s*)*$' % _TAG)
 _ISCRIPT = re.compile(r'^\s*(?:\[iscript\b[^\]]*\]|@iscript\b)', re.I)
 _ENDSCRIPT = re.compile(r'^\s*(?:\[endscript\b[^\]]*\]|@endscript\b)', re.I)
@@ -76,7 +78,8 @@ def encode(text: str, enc: str) -> bytes:
 
 # 預覽與說話人規則。各作巨集不同，可用 options["kag"] 覆蓋任一鍵（淺合併）。
 DEFAULT_RULES = {
-    # 標籤名 -> 取哪個屬性當資源名
+    # 標籤名 -> 取哪個屬性當資源名。值也可寫 {"attr": 屬性, "when": {屬性: 值}}（條件相符才算，如 setag cmd=voice）；
+    # sprite 的值可寫屬性清單（一個標籤放多張立繪，如 char2tag item1/item2）
     'voice': {'voice': 'storage', 'playvoice': 'storage', 'vo': 'storage', 'playse': 'storage'},
     'bg': {'bg': 'storage', 'back': 'storage'},
     'sprite': {'fg': 'storage', 'chara': 'storage', 'char': 'storage', 'ld': 'storage', 'stand': 'storage'},
@@ -95,9 +98,21 @@ DEFAULT_RULES = {
                 r'^\s*【(?P<name>[^】]+)】\s*$',
                 r'^\s*#(?P<name>[^\s#].*?)\s*$'],
     'speaker_end': ['p', 'pg', 'cm', 'er', '￥', '改ページ'],   # 這些標籤之後說話人清空
+    'sprite_replace': [],     # 這些立繪標籤先清掉全部立繪再放（巨集一次決定整個畫面時）
+    'off_values': [],         # 背景/立繪資源名是這些值時當作「清除」（如 item=off）
+    'text_attrs': {},         # {標籤名: [屬性]}：顯示在畫面上的屬性文字（如選項 menutag item1），抽成 kind="choice"
 }
 
-_TAGS = re.compile(r'\[(?!\[)([^\s\]]+)([^\]]*)\]')
+
+def _attr(spec, a):
+    """規則值 → 標籤上的資源名（沒有或條件不符回傳 None）。"""
+    if isinstance(spec, dict):
+        v = a.get(spec['attr']) if all(a.get(k) == v for k, v in spec.get('when', {}).items()) else None
+    else:
+        v = a.get(spec)
+    return None if v and v.startswith('&') else v      # &… 是執行時才算的 TJS 式，無法預覽
+
+_TAGS = re.compile(r'\[(?!\[)([^\s\]]+)(' + _BODY + r')\]')
 _ATTR = re.compile(r'([^\s=]+)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s\]]+))')
 _TAG1 = re.compile(r'\s*' + _TAG)
 _MACRO = re.compile(r'^\s*(?:\[macro\b|@macro\b)', re.I)
@@ -156,26 +171,41 @@ class Unit:
     meta: dict = None
 
 
+def _list(v):
+    return v if isinstance(v, list) else [v]
+
+
 class _State:
     def __init__(self, r):
         self.r, self.bg, self.sprites, self.textbox, self.voice, self.speaker = r, '', {}, {}, '', ''
 
     def feed(self, name, a):
         r = self.r
-        if name in r['voice'] and a.get(r['voice'][name]):
-            self.voice = a[r['voice'][name]]
-        elif name in r['bg'] and a.get(r['bg'][name]):
-            self.bg = a[r['bg'][name]]
-        elif name in r['image'] and a.get(r['image'][name]):
+        off = r.get('off_values', ())
+        if name in r['voice'] and _attr(r['voice'][name], a):
+            self.voice = _attr(r['voice'][name], a)
+        elif name in r['bg'] and _attr(r['bg'][name], a):
+            v = _attr(r['bg'][name], a)
+            self.bg = '' if v in off else v
+        elif name in r['image'] and _attr(r['image'][name], a):
             layer = a.get('layer', '')
             if layer in r['bg_layers']:
                 self.bg = a[r['image'][name]]
             else:
                 self._put(layer or a.get('pos', ''), a[r['image'][name]])
-        elif name in r['sprite'] and a.get(r['sprite'][name]):
-            slot = next((a[k] for k in r['sprite_slot'] if k in a), name)
-            val = a[r['sprite'][name]]
-            self._put(slot, r.get('_tables', {}).get(name, {}).get(val, val))
+        elif name in r['sprite'] and any(_attr(k, a) for k in _list(r['sprite'][name])):
+            if name in r.get('sprite_replace', ()):
+                self.sprites.clear()
+            keys = _list(r['sprite'][name])
+            for i, k in enumerate(keys):
+                val = _attr(k, a)
+                if not val:
+                    continue
+                slot = next((a[s] for s in r['sprite_slot'] if s in a), name) + (f'#{i}' if len(keys) > 1 else '')
+                if val in off:
+                    self.sprites.pop(slot, None)
+                else:
+                    self._put(slot, r.get('_tables', {}).get(name, {}).get(val, val))
         elif name in r['sprite_clear']:
             slot = next((a[k] for k in r['sprite_slot'] if k in a), None)
             if slot is None:
@@ -255,8 +285,9 @@ def units(text: str, r: dict | None = None) -> list[Unit]:
             a = m.end()
         a += len(raw[a:]) - len(raw[a:].lstrip())
         b = _TRAIL.search(raw, a).start()
-        if a < b:
+        if a < b and not (raw[a] == '[' and raw[a:a + 2] != '[['):   # 剩下的以 [ 開頭 = 沒寫完的標籤，不是本文
             out.append(Unit(n, 'text', a, b, raw[a:b], st.speaker, st.snapshot()))
+        out += _attr_units(n, raw, r)
         for name, at in tags(raw[a:b]):     # 行中標籤（[r] 之類）只看會不會清說話人
             if name in r['speaker_end']:
                 st.speaker = ''
@@ -265,27 +296,56 @@ def units(text: str, r: dict | None = None) -> list[Unit]:
     return out
 
 
+def _attr_units(n: int, raw: str, r: dict) -> list[Unit]:
+    """text_attrs 指定的屬性值 → kind="choice" 的單位；start/end 含引號，回寫時一律加雙引號。"""
+    want, out = r.get('text_attrs') or {}, []
+    if not want:
+        return out
+    for t in _TAGS.finditer(raw):
+        name = t.group(1).lower() if t.group(1).isascii() else t.group(1)
+        for m in _ATTR.finditer(t.group(2)):
+            if name in want and m.group(1) in want[name]:
+                g = next(i for i in (2, 3, 4) if m.group(i) is not None)
+                q = 1 if g < 4 else 0
+                s, e = t.start(2) + m.start(g) - q, t.start(2) + m.end(g) + q
+                if m.group(g).strip():
+                    out.append(Unit(n, 'choice', s, e, m.group(g), meta={}))
+    return out
+
+
 def _tag_names(s: str) -> list[str]:
     """本文中的標籤名（[r] 換行不算，譯者可自由增減）。"""
     return sorted(n for n, _ in tags(s.replace('[[', '')) if n != 'r')   # [[ 是字面 [，先拿掉
 
 
-def apply(raw: bytes, repl: dict[int, tuple[str, str]], r: dict | None = None) -> bytes:
-    """repl: {行號: (原文, 譯文)}。原文對不上、或譯文的標籤與原文不同就報錯（訊息只給位置，不含台詞）。
-    r 須與抽取時相同。"""
+def apply(raw: bytes, repl: dict, r: dict | None = None) -> bytes:
+    """repl: {行號 或 (行號, 起點): (原文, 譯文)}；同一行有多個單位（選項屬性）時用 (行號, 起點)。
+    原文對不上、或譯文的標籤與原文不同就報錯（訊息只給位置，不含台詞）。r 須與抽取時相同。"""
     if not repl:
         return raw
     text, _ = decode(raw)
     lines = text.splitlines(keepends=True)
-    by_line = {u.line: (seq, u) for seq, u in enumerate(units(text, r))}
-    for n, (src, dst) in repl.items():
-        seq, u = by_line.get(n, (None, None))
+    us = list(enumerate(units(text, r)))
+    by_pos = {(u.line, u.start): (seq, u) for seq, u in us}
+    by_line = {}
+    for seq, u in us:
+        if u.kind != 'choice':
+            by_line.setdefault(u.line, (seq, u))
+    todo = []
+    for key, (src, dst) in repl.items():
+        n = key[0] if isinstance(key, tuple) else key
+        seq, u = (by_pos if isinstance(key, tuple) else by_line).get(key, (None, None))
         if u is None or u.text != src:
             raise ValueError(f'（第 {n + 1} 行）原文已變，無法回寫')
         if '\n' in dst or '\r' in dst:
             dst = dst.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '[r]')
         if u.kind == 'text' and _tag_names(dst) != _tag_names(src):
             raise ValueError(f'#{seq}（第 {n + 1} 行）譯文的 [標籤] 與原文不同；字面的 [ 請寫成 [[')
-        line = lines[n]
-        lines[n] = line[:u.start] + dst + line[u.end:]
+        if u.kind == 'choice':
+            if '"' in dst or ']' in dst:
+                raise ValueError(f'#{seq}（第 {n + 1} 行）選項譯文不可含 " 或 ]')
+            dst = f'"{dst}"'
+        todo.append((u, dst))
+    for u, dst in sorted(todo, key=lambda t: (t[0].line, -t[0].start)):    # 同一行由右往左換，起點不變
+        lines[u.line] = lines[u.line][:u.start] + dst + lines[u.line][u.end:]
     return encode(''.join(lines), 'utf-16-le-bom')

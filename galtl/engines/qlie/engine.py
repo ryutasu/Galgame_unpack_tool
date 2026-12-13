@@ -12,6 +12,7 @@ repack 把改過的腳本寫回它們原本所在的封包，以「相對遊戲�
 腳本語法（本引擎看得懂的部分）：
     ^指令,參數…  \\指令,參數…  @@標籤        指令行（前面可有 Tab）
     語音,說話人,台詞                       有名字的台詞（語音 none 表示無語音）
+    ％語音 ／ 【說話人】 ／ 台詞（各一行）    另一種寫法，要在 options 設 name_line、voice_line
     其他非空行                             旁白；連續幾行算同一句，譯文用換行分行
     ^select,選項1,選項2…                   選項
     台詞內的 [n]、[rb,漢字,讀音] 等是行內標籤，譯文照留
@@ -21,6 +22,8 @@ options：
     charmap   借字表 {缺字: 借用 CP932 字}；預設 "auto"：inject 時有缺字就自動產生（存 work/charmap.json），
               repack 把實際用到的表輸出成 out/galtl_charmap.json（做借字字型用）
     allow_patched  允許解包本工具輸出的漢化後封包（collab.from_game 從漢化版抽譯文時用）；預設拒絕
+    name_line 名字獨立一行的寫法（例如 "^【(.+)】$"）：符合的行是說話人，接著的行是台詞；第 1 組是名字
+    voice_line 搭配 name_line 的語音行（例如 "^％(\\S+)$"），第 1 組是語音名
     font_name 遊戲用的字型名（例如 galtl.tools.fontgen 產生的借字字型；請用英數，見 docs/locale-qlie.md）：
               repack 會一併重建含 misc\\ConfigDefault.txt 的封包，把 FontName0〜7 改成它，
               並把 system\\font\\fontdata.dat 的候選清單 system_fix（只收等寬字型）放寬成 system
@@ -33,13 +36,14 @@ import re
 import shutil
 from pathlib import Path
 
-from galtl.engine import Engine, register
+from galtl.engine import NOTHING_TO_PACK, Engine, register
 from galtl.engines.bgi import bgi_inject
 from galtl.project import Entry
 
 from . import pack as qpack
 
 DIALOGUE_RE = re.compile(r"^([A-Za-z0-9_]+),([^,]*),(.*)$")
+SELECT_VAR_RE = re.compile(r"^[A-Za-z_]\w*\[\w+\]$")
 NAMES_SCENE = "_names"
 SCREEN = [1280, 720]
 POS_ORDER = {"left": 0, "center": 1, "right": 2}
@@ -74,8 +78,12 @@ def _find_keys(game_dir: Path) -> tuple[bytes | None, bytes | None]:
     return key_file, game_key
 
 
-def parse(text: str) -> tuple[list[dict], list[str]]:
-    """腳本文字 → (單元, 行)。單元：{kind, line, lines(行號), text, speaker, voice, meta 狀態}。"""
+def parse(text: str, dialect: tuple | None = None) -> tuple[list[dict], list[str]]:
+    """腳本文字 → (單元, 行)。單元：{kind, line, count, text, speaker, meta 狀態}。
+
+    dialect = (name_re, voice_re)：名字獨立一行的寫法（options.name_line / voice_line），
+    名字行、語音行各自成行，接著的行是台詞；單元另記 name_line（名字行行號）。
+    """
     lines = text.split("\r\n")
     units, i = [], 0
     state = {"bg": None, "voicedir": "", "chars": {}}
@@ -98,6 +106,8 @@ def parse(text: str) -> tuple[list[dict], list[str]]:
             cmd = args[0]
             if cmd == "^select":
                 for k, opt in enumerate(args[1:]):
+                    if SELECT_VAR_RE.match(opt):  # ^select,s[0],s[1]：選項是變數，不是文字
+                        continue
                     units.append({"kind": "choice", "line": i, "arg": k + 1, "text": opt, "speaker": "",
                                   "meta": {}})
             elif cmd in ("^bg0", "^mbg0") and len(args) > 1:
@@ -124,6 +134,9 @@ def parse(text: str) -> tuple[list[dict], list[str]]:
         while i < len(lines) and not _is_cmd(lines[i]):
             block.append(lines[i])
             i += 1
+        if dialect:
+            units += _split_named(block, start, dialect, snapshot, state)
+            continue
         m = DIALOGUE_RE.match(block[0])
         speaker = voice = ""
         if m:
@@ -136,11 +149,36 @@ def parse(text: str) -> tuple[list[dict], list[str]]:
     return units, lines
 
 
-def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> bytes:
+def _split_named(block: list[str], start: int, dialect: tuple, snapshot, state) -> list[dict]:
+    """名字獨立一行的寫法：語音行或（前面沒語音行的）名字行開始一個新單元，其餘行是內容。"""
+    name_re, voice_re = dialect
+    units, cur = [], None
+    for k, line in enumerate(block):
+        t = line.strip(" \t")
+        vm = voice_re.match(t) if voice_re else None
+        nm = name_re.match(t)
+        if cur is None or vm or (nm and (cur["_name"] or cur["count"])):
+            cur = {"kind": "narration", "line": start + k, "count": 0, "text": "", "speaker": "",
+                   "meta": snapshot(), "_name": False}
+            units.append(cur)
+        if vm:
+            cur["meta"]["voice"] = state["voicedir"] + vm.group(1)
+            cur["line"] = start + k + 1
+        elif nm and not cur["_name"] and cur["count"] == 0:
+            cur.update(kind="dialogue", speaker=nm.group(1), name_line=start + k, line=start + k + 1, _name=True)
+        else:
+            cur["text"] = (cur["text"] + "\n" if cur["count"] else "") + line
+            cur["count"] += 1
+    for u in units:
+        del u["_name"]
+    return units
+
+
+def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode, dialect: tuple | None = None) -> bytes:
     """把譯文寫回腳本。repl 鍵為單元序號（字串）；names 為說話人對照。不改時原樣輸出。"""
     if not repl and not names:
         return raw
-    units, lines = parse(raw.decode("cp932"))
+    units, lines = parse(raw.decode("cp932"), dialect)
     out = list(lines)
     # 由後往前替換，前面的行號才不會位移
     for k in range(len(units) - 1, -1, -1):
@@ -158,7 +196,15 @@ def apply(raw: bytes, repl: dict[str, str], names: dict[str, str], encode) -> by
             new = u["text"].split("\n")
         else:
             new = [s for s in t.replace(",", "，").split("\n") if s.strip(" \t")] or ["　"]
-        if u["kind"] == "dialogue":
+        if "name_line" in u:  # 名字獨立一行：只換名字部分，前後的【】等照留
+            j = u["name_line"]
+            if u["speaker"] in names:
+                m = dialect[0].match(lines[j].strip(" \t"))
+                pre = lines[j][:len(lines[j]) - len(lines[j].lstrip(" \t"))] + m.string[:m.start(1)]
+                out[j] = pre + names[u["speaker"]] + m.string[m.end(1):]
+            if t is None:
+                continue
+        elif u["kind"] == "dialogue":
             m = DIALOGUE_RE.match(lines[i])
             if t is None and m.group(2) not in names:
                 continue
@@ -183,7 +229,7 @@ class QlieEngine(Engine):
         "locale": {"path_codepage": "0",
                    "skip": "GetACP,GetOEMCP,GetCPInfo,IsDBCSLeadByte,MultiByteToWideChar,WideCharToMultiByte,"
                            "GetSystemDefaultLangID,GetUserDefaultLangID,GetSystemDefaultLCID,GetUserDefaultLCID,"
-                           "GetThreadLocale,GetLocaleInfoA,CharNextA"},
+                           "GetThreadLocale,GetLocaleInfoA,CharNextA,EnumFontFamiliesA,SendMessageA,SendDlgItemMessageA"},
         "save": {"dirs": "SaveData"},
     }
 
@@ -201,6 +247,12 @@ class QlieEngine(Engine):
             if tail.startswith(b"FilePackVer"):
                 return 0.2  # 其他版本：認得但還不支援
         return 0.0
+
+    def _dialect(self) -> tuple | None:
+        """options.name_line / voice_line（正規式，第 1 組是名字／語音名）：名字獨立一行的腳本寫法。"""
+        name = self.options.get("name_line")
+        voice = self.options.get("voice_line")
+        return (re.compile(name), re.compile(voice) if voice else None) if name else None
 
     def _state(self, work_dir: Path) -> dict:
         return json.loads((Path(work_dir) / "qlie.json").read_text(encoding="utf-8"))
@@ -269,7 +321,7 @@ class QlieEngine(Engine):
             scene = path.rsplit("/", 1)[-1][:-2]
             if stems.count(scene.lower()) > 1:  # 不同目錄同名（例如多個 main.s）才用完整路徑，免得併成一個場景
                 scene = path[:-2]
-            units, _ = parse((work_dir / "orig" / path).read_bytes().decode("cp932"))
+            units, _ = parse((work_dir / "orig" / path).read_bytes().decode("cp932"), self._dialect())
             for k, u in enumerate(units):
                 key = str(k)  # 單元序號：回寫不改變單元數，漢化後的遊戲重抽 id 也一樣
                 meta = {"file": name, "key": key, "line": u["line"], "kind": u["kind"], "screen": SCREEN, **u["meta"]}
@@ -338,7 +390,7 @@ class QlieEngine(Engine):
             path = name.replace("\\", "/")
             raw = (work_dir / "orig" / path).read_bytes()
             (dst / path).parent.mkdir(parents=True, exist_ok=True)
-            (dst / path).write_bytes(apply(raw, repl.get(name, {}), names, encode))
+            (dst / path).write_bytes(apply(raw, repl.get(name, {}), names, encode, self._dialect()))
         (work_dir / "missing.json").write_text(json.dumps(missing, ensure_ascii=False, indent=1), encoding="utf-8")
         self.report("回寫完成", 1.0)
 
@@ -356,7 +408,7 @@ class QlieEngine(Engine):
         for pack_name, name, body in self._font_files(game_dir, state, font) if font else ():
             changed.setdefault(pack_name, {})[name] = body
         if not changed:
-            raise ValueError("沒有任何改動的腳本，先 inject")
+            raise ValueError(NOTHING_TO_PACK)
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
         cmap = self._charmap(work_dir)
         if cmap:  # 實際套用的借字表：做借字字型、多人合併時從成品還原譯文用
@@ -409,7 +461,7 @@ class QlieEngine(Engine):
         sha = {p["name"]: p["sha1"] for p in state["packs"]}
         for name in state["scripts"]:
             raw = (work_dir / "orig" / name.replace("\\", "/")).read_bytes()
-            if apply(raw, {"-1": ""}, {}, lambda s: s.encode("cp932")) != raw:
+            if apply(raw, {"-1": ""}, {}, lambda s: s.encode("cp932"), self._dialect()) != raw:
                 problems.append(f"{name}：解析後原樣寫回與原檔不一致")
         with tempfile.TemporaryDirectory() as tmp:
             for pack_name in sorted(set(state["scripts"].values())):

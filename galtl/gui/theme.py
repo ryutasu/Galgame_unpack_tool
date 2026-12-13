@@ -94,6 +94,8 @@ QLabel#danger {{ color: {DANGER}; }}
 QGroupBox {{ border: 1px solid {LINE}; border-radius: 8px; margin-top: 14px; padding: 10px 8px 8px 8px; }}
 QGroupBox::title {{ subcontrol-origin: margin; left: 10px; color: {MUTED}; }}
 QProgressDialog QLabel {{ min-width: 280px; }}
+QProgressBar {{ background: {RAISED}; border: 1px solid {LINE}; border-radius: 4px; text-align: center; }}
+QProgressBar::chunk {{ background: {SAKURA_DEEP}; border-radius: 3px; }}
 QToolTip {{ background: {RAISED}; color: {TEXT}; border: 1px solid {LINE}; padding: 4px; }}
 """
 

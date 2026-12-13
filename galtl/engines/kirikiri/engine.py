@@ -30,7 +30,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from galtl.engine import Engine, register
+from galtl.engine import NOTHING_TO_PACK, Engine, register
 from galtl.project import Entry
 
 from . import ks, tlg, xp3
@@ -40,7 +40,7 @@ IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tlg')
 AUDIO_EXT = ('.ogg', '.wav')
 
 _USERFACE = re.compile(r'(\buserFace\s*=\s*)(["\'])(.*?)\2')
-_FONTTAG = re.compile(r'(?:\[|^\s*@)(?:font|deffont)\b[^\]\n]*', re.M)
+_FONTTAG = re.compile(r'(?:\[|^\s*@)(?:font|deffont|ptext)\b[^\]\n]*', re.M)
 _FACE = re.compile(r'\bface\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s\]]+)')
 PATCH_RE = re.compile(r'^patch(\d*)\.xp3$', re.I)
 MARKER = 'galtl_patch'      # 本工具輸出的 patch.xp3 內的標記條目，遊戲不會讀它
@@ -169,7 +169,9 @@ class KiriKiriEngine(Engine):
             for seq, u in enumerate(ks.units(text, rules)):
                 # id 用檔內序號而非行號：腳本行數變動時 id 不變
                 out.append(Entry(f'{name}#{seq}', u.text, speaker=u.speaker, scene=scene,
-                                 meta={'file': name, 'line': u.line, 'kind': u.kind, **u.meta}))
+                                 meta={'file': name, 'line': u.line, 'kind': u.kind, **u.meta,
+                                       **({'col': u.start} if u.kind == 'choice' else {})},
+                                 note='選項' if u.kind == 'choice' else ''))
         self.report('抽取文本', 1.0)
         return out
 
@@ -184,7 +186,8 @@ class KiriKiriEngine(Engine):
         by_file: dict[str, dict[int, tuple[str, str]]] = {}
         for e in entries:
             if e.target and e.target != e.source:
-                by_file.setdefault(e.meta['file'], {})[e.meta['line']] = (e.source, e.target)
+                key = (e.meta['line'], e.meta['col']) if 'col' in e.meta else e.meta['line']
+                by_file.setdefault(e.meta['file'], {})[key] = (e.source, e.target)
         rules = self._rules(work_dir)
         for i, (name, repl) in enumerate(sorted(by_file.items())):
             self.report('回寫譯文', i / len(by_file))
@@ -205,7 +208,7 @@ class KiriKiriEngine(Engine):
         if self.options.get('locale_free'):
             files.update({k: v for k, v in self._unicode_files(work_dir).items() if k not in files})
         if not files:
-            raise ValueError('沒有任何譯文，先 inject')
+            raise ValueError(NOTHING_TO_PACK)
         files[MARKER] = b'galtl'
         state = self._state(work_dir)
         # 依解包時的封包決定名稱（自家補丁已在解包時略過），重打包會沿用同一個名稱覆蓋舊補丁

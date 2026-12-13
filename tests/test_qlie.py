@@ -24,15 +24,17 @@ def _1pc(data: bytes) -> bytes:
     return b"1PC\xff" + struct.pack("<II", 0, len(data)) + b"\xff\x80\xff" + struct.pack("<I", len(data)) + data
 
 
-def build_pack(path: Path, files: dict[str, bytes], compress=()):
+def build_pack(path: Path, files: dict[str, bytes], compress=(), method=4):
+    """method 4 = v3（第三作等），1 = 舊式（2009 年版，不用 key.fkey 與 exe 金鑰）。"""
     key_area = b"HashVer1.4" + bytes(RNG.randrange(256) for _ in range(0x500))
     arc_key = qp.arc_hash(key_area[-0x400:-0x300]) & 0x0FFFFFFF
     body, index, kf = bytearray(), bytearray(), KEY_FILE
     for name, plain in files.items():
         raw = name.encode("cp932")
-        e = qp.PackEntry(name, raw, 0, 0, 0, 0, 1, 0)
+        e = qp.PackEntry(name, raw, 0, 0, 0, 0, method, 0)
         data = _1pc(plain) if name in compress else plain
-        enc = qp._crypt_v3(data, raw, arc_key, kf, GAME_KEY, False)
+        enc = (qp._crypt_v2(data, arc_key, False) if method == 1
+               else qp._crypt_v3(data, raw, arc_key, kf, GAME_KEY, False))
         if "pack_keyfile" in name and kf is KEY_FILE:
             kf = plain  # 之後的檔案改用包內金鑰加密（同遊戲）
         n = len(raw)
@@ -171,6 +173,49 @@ def test_parse_units():
                      ("dialogue", "「声なし」"), ("choice", "はい"), ("choice", "いいえ")]
     assert units[0]["meta"]["voice"] == "ボイス\\AAA_0001"
     assert units[2]["meta"]["bg"] == "画像\\BG02_1" and "voice" not in units[2]["meta"]
+
+
+NAMED = "\r\n".join([
+    "@@MAIN", "^bg01,file:bg/x", "",
+    "％kaa_0001", "【あい】", "「おはよう」", "",
+    "地の文",  "",
+    "【うえ】", "「声なし」", "続きの行", "【あい】", "「同じ段落」", "",
+    "^select,はい,いいえ", "^select,s[0],s[1]", ""]).encode("cp932")
+NAMED_OPTS = {"name_line": "^【(.+)】$", "voice_line": "^％(\\S+)$"}
+
+
+def test_named_dialect_roundtrip(game, tmp_path):
+    """名字獨立一行的寫法（％語音／【名字】／台詞），加上舊式加密（method 1、沒有 exe 金鑰）的封包。"""
+    g, _ = game
+    (g / "game.exe").write_bytes(b"MZ no key")
+    for f in (g / "GameData").glob("*.pack"):
+        f.unlink()
+    build_pack(g / "GameData" / "data0.pack", {"pack_keyfile_t.key": PACK_KEY, "scenario\\a.s": NAMED},
+               compress={"scenario\\a.s"}, method=1)
+    eng = engine.get("qlie")(dict(NAMED_OPTS))
+    eng.unpack(g, tmp_path / "w")
+    entries = eng.extract(tmp_path / "w")
+    got = [(e.meta["kind"], e.speaker, e.source) for e in entries]
+    assert got == [("dialogue", "あい", "「おはよう」"), ("narration", "", "地の文"),
+                   ("dialogue", "うえ", "「声なし」\n続きの行"), ("dialogue", "あい", "「同じ段落」"),
+                   ("choice", "", "はい"), ("choice", "", "いいえ"),
+                   ("name", "", "あい"), ("name", "", "うえ")]  # ^select,s[0],s[1] 是變數，不抽
+    assert entries[0].meta["voice"] == "kaa_0001" and "voice" not in entries[2].meta
+    assert eng.verify(tmp_path / "w") == []
+    for e in entries:
+        e.target = {"あい": "甲", "「おはよう」": "「早安」", "「声なし」\n続きの行": "「一」\n「二」\n「三」"}.get(e.source, "")
+    eng.inject(tmp_path / "w", entries)
+    eng.repack(tmp_path / "w", tmp_path / "out")
+    text = qp.Pack(tmp_path / "out" / "GameData" / "data0.pack", KEY_FILE, None)
+    body = text.read(next(e for e in text.entries if e.name.endswith("a.s"))).decode("cp932")
+    text.close()
+    assert "％kaa_0001\r\n【甲】\r\n「早安」" in body and "【うえ】\r\n「一」\r\n「二」\r\n「三」\r\n【甲】" in body
+    done = tmp_path / "done"  # 另拷一份：eng 還快取著原封包的 mmap，Windows 上覆寫不了
+    shutil.copytree(g, done)
+    shutil.copy(tmp_path / "out" / "GameData" / "data0.pack", done / "GameData" / "data0.pack")
+    again = engine.get("qlie")(dict(NAMED_OPTS, allow_patched=True))
+    again.unpack(done, tmp_path / "w2")
+    assert [e.id for e in again.extract(tmp_path / "w2")] == [e.id for e in entries]
 
 
 def test_engine_roundtrip(game, tmp_path):
