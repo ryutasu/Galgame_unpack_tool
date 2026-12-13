@@ -84,6 +84,11 @@ class Engine(ABC):
         return None
 
     @classmethod
+    def diagnose(cls, game_dir: Path) -> list[str]:
+        """選用：認不得或處理失敗時，補充給遊戲診斷的白話說明（只寫結構與檔名，不含劇本文字）。"""
+        return []
+
+    @classmethod
     @abstractmethod
     def detect(cls, game_dir: Path) -> float: ...
 

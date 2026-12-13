@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QToolBar, QVBoxLayout, QWidget, QSizePolicy,
 )
 
-from galtl import engine, settings
+from galtl import diagnose, engine, settings
 
 try:
     from galtl.tools import mt as mt_backend
@@ -49,6 +49,7 @@ from galtl.tools import zhconv
 from . import i18n
 from . import mt as mtui
 from . import theme
+from .diagnose import show_report
 from .preview import PreviewPanel
 
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變", "machine": "機翻待校"}
@@ -78,8 +79,11 @@ def _quiet(_stage: str, _fraction=None) -> None:
     pass
 
 
-def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options=None, step=_quiet) -> Project:
-    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。options=None 沿用舊專案的選項。"""
+def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options=None, step=_quiet,
+                   unpacked: Path | None = None) -> Project:
+    """unpack + extract；資料夾已有專案時保留舊譯文（merge）。options=None 沿用舊專案的選項。
+
+    unpacked：已經解包好的 work 資料夾（自動試跑的結果），搬過來就不再解包。"""
     game_dir, root = Path(game_dir), Path(root)
     problem = project_root_problem(root, game_dir)
     if problem:
@@ -89,10 +93,14 @@ def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options
         options = old.options if old and old.engine == cls.name else {}
     work = root / "work"
     shutil.rmtree(work, ignore_errors=True)  # work/ 是本工具自己的中間產物，重來比殘留安全
-    work.mkdir(parents=True)
     eng = cls(options, progress=step)
-    step("解包中…", None)
-    eng.unpack(game_dir, work)
+    if unpacked:
+        root.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(unpacked), str(work))
+    else:
+        work.mkdir(parents=True)
+        step("解包中…", None)
+        eng.unpack(game_dir, work)
     step("抽取文本中…", None)
     entries = eng.extract(work)
     if old:
@@ -103,13 +111,16 @@ def create_project(game_dir: Path, root: Path, cls: type[engine.Engine], options
     return p
 
 
+TRY_DIR = ".galtl_try"  # 自動試跑的暫存（放在專案資料夾裡，結果直接搬成 work/；結束就清掉）
+
+
 def project_root_problem(root: Path, game: Path) -> str | None:
     """專案資料夾不能放在遊戲裡（打包會清 work/、out/，輸出完整遊戲會把譯文一起帶走），
     也不能是有其他檔案的資料夾（work/、out/ 會被清掉）。回傳錯誤訊息，沒問題回 None。"""
     root, game = Path(root).resolve(), Path(game).resolve()
     if root == game or game in root.parents:
         return f"專案資料夾不能是遊戲資料夾或在它裡面：\n{root}\n請另選一個空資料夾。"
-    if root.is_dir() and not (root / "project.json").exists() and any(root.iterdir()):
+    if root.is_dir() and not (root / "project.json").exists() and any(x.name != TRY_DIR for x in root.iterdir()):
         return f"這個資料夾裡已經有其他檔案，也不是本工具的專案：\n{root}\n請選一個空資料夾（工具會在裡面建立 work、out 等資料夾）。"
     return None
 
@@ -990,9 +1001,8 @@ class MainWindow(QMainWindow):
         if not game:
             return
         hits = engine.detect(Path(game))
-        if not hits:
-            QMessageBox.warning(self, "無法辨識", "沒有任何引擎認得這個資料夾。請確認選的是遊戲本體所在的資料夾。")
-            return
+        if not hits or hits[0][0] < 0.5:  # 沒見過的遊戲：先實際試跑，不行才給診斷
+            return self.auto_project(Path(game))
         labels = [f"{c.title or c.name}（信心 {s:.0%}）" for s, c in hits]
         label, ok = QInputDialog.getItem(self, "選擇引擎", "偵測到的引擎：", labels, 0, False)
         if not ok:
@@ -1010,14 +1020,59 @@ class MainWindow(QMainWindow):
             if not ok:
                 return
             options = None if pick == none else dict(presets[pick])
+        root = self.ask_root(game)
+        if root:
+            self.new_project(game, root, cls, options)
+
+    def ask_root(self, game) -> str | None:
         root = QFileDialog.getExistingDirectory(self, "選擇專案存放資料夾（空資料夾；已有專案會保留譯文）")
         if not root:
-            return
+            return None
         problem = project_root_problem(Path(root), Path(game))
         if problem:
             QMessageBox.warning(self, "不能用這個資料夾", problem)
-            return
-        self.new_project(game, root, cls, options)
+            return None
+        return root
+
+    def auto_project(self, game: Path, root=None):
+        """沒有引擎高分認得：候選引擎（含封包簽章指向的）逐一實際解包、抽取，各內附設定檔也試，取最好的建立專案。
+
+        全部失敗才顯示診斷（列出每次嘗試做到哪一步、為什麼失敗）。"""
+        if not diagnose.candidates(game):
+            show_report(self, diagnose.diagnose(game), intro="沒有任何引擎認得這個資料夾，也找不到可以試跑的引擎。")
+            return None
+        if root is None and not (root := self.ask_root(game)):
+            return None
+        if not self.confirm_discard():
+            return None
+        scratch = Path(root) / TRY_DIR
+
+        def run(step):
+            try:
+                best, attempts = diagnose.try_engines(game, scratch, step, stop=(Cancelled,))
+                if not best:
+                    return diagnose.diagnose(game, "試跑", attempts=attempts)
+                cls, opts, work, attempt = best
+                return create_project(game, Path(root), cls, opts, step, unpacked=work), attempt, attempts
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+
+        def done(result):
+            if isinstance(result, diagnose.Report):
+                show_report(self, result, intro="每個候選引擎都實際試過了，還是沒辦法抽出台詞。")
+                return
+            p, attempt, attempts = result
+            self.set_project(p)
+            QMessageBox.information(
+                self, "已自動試出可用的設定",
+                f"沒有引擎能直接認得這個遊戲，實際試跑 {len(attempts)} 種組合後，"
+                f"用「{attempt.engine}」" + (f"＋設定檔「{attempt.preset}」" if attempt.preset else "（不用設定檔）")
+                + f"抽出 {attempt.entries:,} 條。"
+                + "".join(f"\n・{i}" for i in attempt.issues)
+                + "\n\n試過的組合：\n" + "\n".join(a.line() for a in attempts))
+
+        return self.run_task("嘗試解包", run, done, cancel_text="取消",
+                             on_cancel=lambda: QMessageBox.information(self, "已取消", "已停止試跑，暫存檔已清掉。"))
 
     def ask_project(self):
         root = QFileDialog.getExistingDirectory(self, "選擇專案資料夾（含 project.json）")
@@ -1064,8 +1119,28 @@ class MainWindow(QMainWindow):
     def new_project(self, game, root, cls, options=None):
         if not self.confirm_discard():
             return None
-        return self.run_task("建立專案", lambda step: create_project(Path(game), Path(root), cls, options, step),
-                             self.set_project)
+        stage = ["解包"]
+
+        def run(step):
+            def track(s, f=None):
+                stage[0] = "抽取" if "抽取" in s else stage[0]
+                step(s, f)
+            try:
+                return create_project(Path(game), Path(root), cls, options, track)
+            except Exception as err:  # 不只一句錯誤：附上診斷（卡在哪、白話原因、下一步）
+                return diagnose.diagnose(game, stage[0], err, cls)
+
+        def done(result):
+            if isinstance(result, diagnose.Report):
+                show_report(self, result, "建立專案失敗")
+                return
+            self.set_project(result)
+            issues = diagnose.check_entries(result.entries, self.engine, result.root / "work")
+            if issues:
+                show_report(self, diagnose.Report(str(game), "檢查", "抽取結果可能不完整", notes=issues),
+                            "抽取結果提示", intro="專案已建立，但抽取結果看起來可能沒對上：")
+
+        return self.run_task("建立專案", run, done)
 
     def reextract(self):
         if not self.save():  # 存檔失敗還重抽，會用磁碟上的舊版換掉記憶體裡的譯文
