@@ -149,6 +149,10 @@ def test_full_cycle(game, tmp_path):
     g2 = tmp_path / "g2"
     shutil.copytree(game, g2)
     shutil.copy(out / "pac" / "ysbin.ypf", g2 / "pac" / "ysbin.ypf")
+    assert ypf.exe_problem(g2 / "pac" / "ysbin.ypf") is None
+    assert not (g2 / "pac" / "ysbin.ypf").read_bytes().endswith(ypf.LEGACY_MARK)  # 封包不加標記
+    type(eng)().unpack(g2, tmp_path / "w_nomark")  # 沒有清單時不認得（使用者自己換了封包也照常解包）
+    shutil.copy(out / "galtl_patched.json", g2 / "galtl_patched.json")
     with pytest.raises(ValueError, match="漢化後"):
         type(eng)().unpack(g2, tmp_path / "w2")
     w2 = tmp_path / "w2"
@@ -178,6 +182,29 @@ def test_write_ypf_without_changes_is_identical(game, tmp_path):
     assert (tmp_path / "same.ypf").read_bytes() == (game / "pac" / "ysbin.ypf").read_bytes()
     with pytest.raises(KeyError):
         ypf.write_ypf(src, {"nope.ybn": b""}, tmp_path / "x.ypf")
+
+
+def test_legacy_mark_still_recognized(game, tmp_path):
+    p = game / "pac" / "ysbin.ypf"
+    p.write_bytes(p.read_bytes() + ypf.LEGACY_MARK)
+    assert ypf.exe_problem(p) is None  # exe 不在意檔尾多出的位元組
+    w = tmp_path / "w"
+    w.mkdir()
+    with pytest.raises(ValueError, match="漢化後"):
+        engine.get("yuris")().unpack(game, w)
+    src = ypf.Ypf(p)
+    ypf.write_ypf(src, {"ysbin\\yst00001.ybn": b"new"}, tmp_path / "re.ypf")  # 重建時拿掉舊標記
+    assert not (tmp_path / "re.ypf").read_bytes().endswith(ypf.LEGACY_MARK)
+    assert ypf.Ypf(tmp_path / "re.ypf").read(ypf.Ypf(tmp_path / "re.ypf").by_name["ysbin\\yst00001.ybn"]) == b"new"
+
+
+def test_exe_problem_catches_bad_hash(game, tmp_path):
+    src = ypf.Ypf(game / "pac" / "ysbin.ypf")
+    e = src.by_name["se\\短い名前.ogg"]
+    raw = bytearray((game / "pac" / "ysbin.ypf").read_bytes())
+    raw[e.offset] ^= 1
+    (tmp_path / "bad.ypf").write_bytes(bytes(raw))
+    assert "雜湊" in ypf.exe_problem(tmp_path / "bad.ypf")
 
 
 def test_rebuild_shifts_offsets():
