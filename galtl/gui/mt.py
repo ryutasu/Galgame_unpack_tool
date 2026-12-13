@@ -445,12 +445,12 @@ class DownloadWindow(QDialog):
         self.cancel_btn = QPushButton("取消下載")
         self.retry_btn = QPushButton("重試", objectName="primary")
         folder_btn = QPushButton("開啟存放資料夾")
-        hide_btn = QPushButton("在背景下載")
+        hide_btn = self.hide_btn = QPushButton("關閉")
         self.pause_btn.clicked.connect(self.toggle_pause)
         self.cancel_btn.clicked.connect(self.cancel_all)
         self.retry_btn.clicked.connect(self.resume)
         folder_btn.clicked.connect(self.open_folder)
-        hide_btn.clicked.connect(self.hide)
+        hide_btn.clicked.connect(self.reject)  # 只是收起視窗；下載中的話照常在背景進行
         self.retry_btn.hide()
         btns = QHBoxLayout()
         for b in (self.pause_btn, self.retry_btn, self.cancel_btn, folder_btn):
@@ -580,6 +580,7 @@ class DownloadWindow(QDialog):
         self.pause_btn.setVisible(not done and not failed)
         self.retry_btn.setVisible(failed and not running)
         self.cancel_btn.setEnabled(not done)
+        self.hide_btn.setText("關閉（在背景繼續下載）" if running else "關閉")
         self.changed.emit()
 
     def status_text(self) -> str:

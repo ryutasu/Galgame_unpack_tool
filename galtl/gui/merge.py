@@ -178,7 +178,9 @@ class MergeDialog(QDialog):
             except Exception as err:
                 QMessageBox.critical(self, "無法讀取來源", f"{type(err).__name__}: {err}")
             return None
-        dlg = QProgressDialog("解包並抽取漢化版遊戲的文字中…", None, 0, 0, self)
+        dlg = QProgressDialog("解包並抽取漢化版遊戲的文字中…\n\n這個步驟不能中途停止。可以先關掉這個視窗，"
+                              "讀完會自動加入來源清單。", "隱藏視窗", 0, 0, self)
+        dlg.setWindowTitle("讀取來源")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         self.task = Task(lambda _step: fn(), self)
@@ -337,7 +339,10 @@ class MergeDialog(QDialog):
             path.replace(path.with_name("session_done.json"))  # 處理完了，下次不再接續（不刪檔）
 
     def done(self, r):  # 關閉、Esc、「稍後繼續」都經過這裡
-        if self.task and self.task.isRunning():
-            self.task.wait()
+        if self.task and self.task.isRunning():  # 不卡住視窗：讀完來源再自動關
+            QMessageBox.information(self, "還在讀取來源", "正在解包漢化版遊戲，這個步驟不能中途停止。\n"
+                                    "讀完後會自動關閉合併視窗，已加入的來源與選擇都會保留。")
+            self.task.finished.connect(lambda: self.done(r), Qt.SingleShotConnection)
+            return
         self.save_session()  # 逐條的選擇也保留，下次接著做
         super().done(r)
