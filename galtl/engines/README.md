@@ -5,7 +5,7 @@
 
 | 目录 | 引擎 / 格式 | 工具 | 服务的游戏 |
 |---|---|---|---|
-| [`yuris/`](yuris/) | YU-RIS，`.ybn` / `.ypf`（YSTB 字节码） | `decompile_yuris.py`、`extract_text.py` | 催眠委員長、M.C.催眠研究 Case六花 / Case真志保 |
+| [`yuris/`](yuris/) | YU-RIS，`.ybn` / `.ypf`（YSTB 字节码） | `engine.py`（GUI 引擎 `yuris`）、`ypf.py`、`ybn.py`；舊 `decompile_yuris.py`、`extract_text.py` | 催眠委員長、M.C.催眠研究 Case六花 / Case真志保 |
 | [`majiro/`](majiro/) | Majiro，`.mjo`（加解密字节码） | `extract.py`、`mjo_lib.py`、`inspect_mjo.py` | 3つの催眠 |
 | [`kirikiri/`](kirikiri/) | KiriKiri2 / KiriKiriZ，XP3（含 tpm XOR 滤镜）+ KAG `.ks` | `engine.py`（GUI 引擎 `kirikiri`）、`xp3.py`、`config_<slug>.json` | 催眠日記 |
 | [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `engine.py`（GUI 引擎 `bgi`）、`bgi_arc.py`、`bgi_res.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
