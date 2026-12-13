@@ -52,6 +52,7 @@ galtl/tools/compat_bin/
 galtl/tools/compat_bin.zip
 # 程式圖示
 !galtl/gui/icon.png
+!docs/images/*.png
 glossary.json
 *.gguf
 # 介面字串目錄：建置時由 python -m galtl.gui.i18n 產生

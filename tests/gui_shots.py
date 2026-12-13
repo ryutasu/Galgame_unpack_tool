@@ -103,6 +103,7 @@ def readme_shots(app, w, folder: Path):
     while time.time() < end:
         app.processEvents()
         time.sleep(0.02)
+    w.statusBar().clearMessage()  # 狀態列會顯示暫存的專案路徑
     grab(w, "main.png")
     wiz = ExportWizard(w.project, True, w)  # 支援免轉區時的預設畫面
     grab(wiz, "export_wizard.png")
