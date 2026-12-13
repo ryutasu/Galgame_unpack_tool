@@ -71,11 +71,18 @@ KEY = bytes([
 assert len(KEY) == 1024
 
 
+def crypt(data):
+    """加解密（同一個 XOR）。"""
+    return bytes(b ^ KEY[i & 0x3ff] for i, b in enumerate(data))
+
+
 class Mjo:
-    def __init__(self, path):
+    def __init__(self, path=None, raw=None):
         self.path = path
-        with open(path, 'rb') as f:
-            self.raw = f.read()
+        if raw is None:
+            with open(path, 'rb') as f:
+                raw = f.read()
+        self.raw = raw
         magic = self.raw[:16]
         if magic.startswith(b'MajiroObjX1'):
             self.encrypted = True
@@ -94,11 +101,8 @@ class Mjo:
             off += 8
         self.datalen = struct.unpack_from('<I', self.raw, off)[0]
         self.dataoff = off + 4
-        data = bytearray(self.raw[self.dataoff:self.dataoff + self.datalen])
-        if self.encrypted:
-            for i in range(len(data)):
-                data[i] ^= KEY[i & 0x3ff]
-        self.code = bytes(data)
+        data = self.raw[self.dataoff:self.dataoff + self.datalen]
+        self.code = crypt(data) if self.encrypted else data
         self.truncated = (len(self.raw) - self.dataoff) != self.datalen
 
 
@@ -209,3 +213,50 @@ def decode(code):
         # 未知指令无法确定长度，停止
         raise ValueError('unknown opcode 0x%03x at 0x%05x' % (op, start))
     return out
+
+
+# 運算元是相對跳轉（目標 = 指令結尾 + i32）的指令；0x847 在實檔裡都是跳過下一個 jmp，0x845 實檔沒出現，依同格式處理
+JUMPS = {0x82c, 0x82d, 0x82e, 0x831, 0x832, 0x838, 0x839, 0x83b, 0x83d, 0x843, 0x845, 0x847}
+
+
+def rebuild(raw, repl):
+    """把 text(0x840) / pushstr(0x801) 的字串換掉並重新組出 .mjo。
+
+    repl = {指令偏移: 新字串 bytes（不含結尾 \\0）}。字串長度變了，後面的指令會位移，
+    所以重算相對跳轉、switch 表與入口表。repl 為空時原樣回傳。
+    """
+    if not repl:
+        return raw
+    m = Mjo(raw=raw)
+    code = m.code
+    ins = decode(code)
+    starts = {x[0]: (x[1], ins[i + 1][0] if i + 1 < len(ins) else len(code)) for i, x in enumerate(ins)}
+    bad = [hex(o) for o in repl if o not in starts or starts[o][0] not in (0x801, 0x840)]
+    if bad:
+        raise ValueError('不是字串指令的偏移：%s' % ', '.join(bad))
+    out, new = bytearray(), {}
+    for off, (op, end) in starts.items():
+        new[off] = len(out)
+        if off in repl:
+            b = repl[off]
+            if b'\0' in b or len(b) + 1 > 0xFFFF:
+                raise ValueError('0x%x：字串含 \\0 或太長' % off)
+            out += code[off:off + 2] + struct.pack('<H', len(b) + 1) + b + b'\0'
+        else:
+            out += code[off:end]
+    new[len(code)] = len(out)
+    for off, op, k, *r in ins:
+        if op in JUMPS:
+            end = off + 6
+            struct.pack_into('<i', out, new[off] + 2, new[end + i32(code, off + 2)] - new[end])
+        elif k == 'switch':
+            for j in range(len(r[0])):
+                q = off + 4 + 4 * j  # 每格相對自己的結尾
+                nq = new[off] + 4 + 4 * j
+                struct.pack_into('<i', out, nq, new[q + 4 + r[0][j]] - (nq + 4))
+    head = bytearray(raw[:m.dataoff - 4])
+    struct.pack_into('<I', head, 0x10, new[m.primary])
+    for i, (h, o) in enumerate(m.entrypoints):
+        struct.pack_into('<II', head, 0x1c + 8 * i, h, new[o])
+    body = bytes(out)
+    return bytes(head) + struct.pack('<I', len(body)) + (crypt(body) if m.encrypted else body)
