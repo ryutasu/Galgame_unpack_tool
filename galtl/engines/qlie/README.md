@@ -72,7 +72,9 @@ out_dir/GameData/data5.pack      ← 覆蓋 <遊戲根目錄>/GameData/data5.pac
 
 有借字時另寫 `out_dir/galtl_charmap.json`（實際套用的借字表；隨成品放，免轉區元件靠它把借用字畫回原字，也用來做借字字型與從成品還原譯文）。
 
-重建的封包在資料區與索引之間多一段標記 `GALTL-PATCHED`（遊戲不讀）。`unpack` 遇到帶標記的封包會報錯「這是漢化後的檔案，請用原版遊戲」，免得把譯文當原文；`collab.from_game` 從漢化版抽譯文時用 options `allow_patched` 放行。
+重建的封包不加任何多餘位元組；另寫 `out_dir/galtl_patched.json`（`{"engine", "files": {"GameData/data5.pack": sha1}}`，隨遊戲交付）。`unpack` 看到清單裡的封包雜湊相符，就報錯「這是漢化後的檔案，請用原版遊戲」，免得把譯文當原文；v0.1.4 以前的成品在資料區與索引之間有 `GALTL-PATCHED` 標記，仍然認得。`collab.from_game` 從漢化版抽譯文時用 options `allow_patched` 放行。
+
+`verify` 另照 exe 讀封包的條件檢查重建結果（見 `docs/locale-qlie.md` 第 3 節）：檔尾 key 區與原檔相同、版本與檔案數不變、索引接上 key 區、每個檔在資料區內且索引雜湊等於存放位元組的雜湊（CRCCheck）。
 
 QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋，所以採「重建同名封包」。
 `verify` 檢查：腳本解析後原樣寫回一致、含腳本的封包原樣重建與原檔逐位元組一致、

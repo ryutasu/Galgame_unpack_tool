@@ -151,7 +151,27 @@ def test_pack_rebuild_identical(game, tmp_path):
     qp.write_pack(p, {"senario\\a01.s": b"new"}, tmp_path / "new.pack")
     q = qp.Pack(tmp_path / "new.pack", KEY_FILE, GAME_KEY)
     assert q.read(q.entries[1]) == b"new" and q.read(q.entries[2]) == b"x" * 37
-    assert q.entries[1].hash == qp.arc_hash(q.raw(q.entries[1])) and q.patched
+    assert q.entries[1].hash == qp.arc_hash(q.raw(q.entries[1])) and not q.patched  # 封包不加標記
+    q.close()
+    assert qp.exe_problems(p, tmp_path / "new.pack") == []
+    # v0.1.4 以前的成品：資料區與索引之間有 MARK，仍要認得
+    b = (tmp_path / "new.pack").read_bytes()
+    idx = q.index_offset
+    old = b[:idx] + qp.MARK + b[idx:-0x1C] + q.version + struct.pack("<IQ", len(q.entries), idx + len(qp.MARK))
+    (tmp_path / "old.pack").write_bytes(old)
+    o = qp.Pack(tmp_path / "old.pack", KEY_FILE, GAME_KEY)
+    assert o.patched and o.read(o.entries[1]) == b"new"
+    o.close()
+    assert qp.exe_problems(p, tmp_path / "old.pack") == []  # exe 也讀得到（不檢查總長）
+    # exe 會擋的情況：key 區被改、索引雜湊不符
+    bad = bytearray(b)
+    bad[-0x41C] ^= 1
+    (tmp_path / "bad.pack").write_bytes(bad)
+    assert any("key 區" in x for x in qp.exe_problems(p, tmp_path / "bad.pack"))
+    bad = bytearray(b)
+    bad[q.entries[2].offset] ^= 1  # arc_hash 只算 8 位元組倍數，b"new" 太短
+    (tmp_path / "bad2.pack").write_bytes(bad)
+    assert any("雜湊不符" in x for x in qp.exe_problems(p, tmp_path / "bad2.pack"))
 
 
 def test_dpng_to_png(game):
@@ -272,6 +292,9 @@ def test_engine_roundtrip(game, tmp_path):
     shutil.copy(out / "GameData" / "data0.pack", done / "GameData" / "data0.pack")
     work2 = tmp_path / "work2"
     work2.mkdir()
+    cls().unpack(done, work2)  # 封包本身沒有標記：沒附清單就當原版
+    shutil.copy(out / "galtl_patched.json", done / "galtl_patched.json")
+    assert list(json.loads((done / "galtl_patched.json").read_text(encoding="utf-8"))["files"]) == ["GameData/data0.pack"]
     with pytest.raises(ValueError, match="漢化後"):
         cls().unpack(done, work2)  # 成品不能當原版解包
     eng2 = cls({"allow_patched": True})

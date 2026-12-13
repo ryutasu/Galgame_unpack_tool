@@ -7,6 +7,8 @@ work_dir 結構：
     res/                 resource() 的轉檔快取
 repack 把改過的腳本寫回它們原本所在的封包，以「相對遊戲根目錄」的路徑輸出：
     out_dir/GameData/<原封包名>.pack   直接覆蓋遊戲裡的同名檔即可
+    out_dir/galtl_patched.json         本工具成品清單 {"engine", "files": {路徑: sha1}}，隨遊戲交付；
+                                       unpack 看到清單裡的檔雜湊相符就拒絕當原版（封包位元組不加任何標記）
 （QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋機制，所以重建同名封包。）
 
 腳本語法（本引擎看得懂的部分）：
@@ -45,6 +47,7 @@ from . import pack as qpack
 DIALOGUE_RE = re.compile(r"^([A-Za-z0-9_]+),([^,]*),(.*)$")
 SELECT_VAR_RE = re.compile(r"^[A-Za-z_]\w*\[\w+\]$")
 NAMES_SCENE = "_names"
+PATCHED = "galtl_patched.json"  # 同 BGI／Majiro：本工具成品清單 {"engine", "files": {路徑: sha1}}，隨遊戲交付
 SCREEN = [1280, 720]
 POS_ORDER = {"left": 0, "center": 1, "right": 2}
 # ^chara 的參數順序（空參數沿用該角色上次的值）
@@ -275,11 +278,14 @@ class QlieEngine(Engine):
         self.__dict__.pop("_keys", None)
         packs, scripts, index = [], {}, {}
         files = sorted(game_dir.glob("GameData/*.pack"))
+        mark = game_dir / PATCHED
+        listed = json.loads(mark.read_text(encoding="utf-8")).get("files", {}) if mark.is_file() else {}
+        ours = {n for n, h in listed.items() if (game_dir / n).is_file() and _sha1(game_dir / n) == h}
         try:
             for n, f in enumerate(files):
                 self.report(f"解包 {f.name}", n / len(files))
                 p = self._open(game_dir, f.name)
-                if p.patched and not self.options.get("allow_patched"):
+                if (p.patched or f"GameData/{f.name}" in ours) and not self.options.get("allow_patched"):
                     raise ValueError(f"GameData/{f.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包")
                 packs.append({"name": f.name, "sha1": _sha1(f)})
                 for i, e in enumerate(p.entries):
@@ -416,6 +422,10 @@ class QlieEngine(Engine):
         for n, (pack_name, repl) in enumerate(sorted(changed.items())):
             self.report(f"重建 GameData/{pack_name}", n / len(changed))
             qpack.write_pack(self._open(game_dir, pack_name), repl, out_dir / "GameData" / pack_name)
+        # 隨遊戲交付的成品清單（不動封包位元組）：之後誤拿漢化版建專案時 unpack 會認出來
+        made = [f"GameData/{n}" for n in sorted(changed)]
+        (out_dir / PATCHED).write_text(json.dumps({"engine": self.name, "files": {n: _sha1(out_dir / n) for n in made}},
+                                                  ensure_ascii=False, indent=1), encoding="utf-8")
         self.report("封包完成", 1.0)
 
     def _font_files(self, game_dir: Path, state: dict, font: str) -> list[tuple[str, str, bytes]]:
@@ -477,6 +487,7 @@ class QlieEngine(Engine):
                     problems.append(f"GameData/{pack_name}：原樣重建後與原檔不一致")
                 repl = {e.name: p.read(e) for e in p.entries if e.name in state["scripts"]}
                 qpack.write_pack(p, repl, out)
+                problems += [f"GameData/{pack_name}：{x}" for x in qpack.exe_problems(p, out)]
                 q = qpack.Pack(out, *self._keys)
                 if any(q.read(e) != repl[e.name] for e in q.entries if e.name in repl):
                     problems.append(f"GameData/{pack_name}：重新加密寫入的腳本讀回不一致")
