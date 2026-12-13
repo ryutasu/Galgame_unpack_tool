@@ -1112,7 +1112,7 @@ def test_download_window_pause_retry_cancel(qtbot, tmp_path):
     w.resume()
     qtbot.waitUntil(lambda: w.done_bytes[0] > 0)
     w.toggle_pause()  # 暫停：.part 由後端保留
-    qtbot.waitUntil(lambda: not w.running())
+    qtbot.waitUntil(lambda: not w.running() and w.states[0] == "已暫停")
     assert w.states[0] == "已暫停" and w.pause_btn.text() == "繼續" and "已暫停" in w.status_text()
     w.toggle_pause()  # 繼續
     qtbot.waitUntil(lambda: w.states[1].startswith("失敗"), timeout=5000)
