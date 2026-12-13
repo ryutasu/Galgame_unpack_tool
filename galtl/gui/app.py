@@ -136,7 +136,7 @@ def build(p: Project, step=_quiet, extra: dict | None = None) -> tuple[Path, lis
     eng.inject(work, p.entries)
     step("重新打包中…", None)
     eng.repack(work, out)
-    step("往返校驗中…", None)
+    step("檢查成品中…", None)
     problems = eng.verify(work)
     machine = sum(e.status == "machine" for e in p.entries)
     if machine:  # 只提醒、不擋打包
@@ -1983,7 +1983,7 @@ class MainWindow(QMainWindow):
                 self.mark_dirty()  # 借字字型名記進專案，下次輸出沿用
                 self.save()
             notes = [x for x in problems if "機翻待校" in x]
-            notes += [f"打包校驗發現問題：{x}" for x in problems if "機翻待校" not in x][:20]
+            notes += [f"成品檢查發現問題：{x}" for x in problems if "機翻待校" not in x][:20]
             if other:
                 notes.append(f"{LANGS[other]}是由{LANGS[src]}譯文自動轉換的，交付前請抽查幾段。")
             for lang, made in fonts.items():

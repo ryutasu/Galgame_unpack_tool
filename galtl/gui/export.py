@@ -349,7 +349,7 @@ class ExportWizard(QDialog):
         lines += [f"{LANGS[x]}：由譯文自動轉換" for x in langs if x != src]
         if self.machine:
             lines.append(f"還有 {self.machine:,} 句是「機翻待校」，會照樣輸出；完成後可以再校對、重新輸出。")
-        lines.append("輸出時會用最新的譯文重新打包並自動校驗，可能需要幾分鐘。")
+        lines.append("輸出時會用最新的譯文重新製作並自動檢查，可能需要幾分鐘。")
         return "\n".join(tr(x) for x in lines)
 
     def next(self):
