@@ -16,7 +16,7 @@ pytest.importorskip("pytestqt")
 
 from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage  # noqa: E402
-from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QToolBar  # noqa: E402
 
 from galtl import collab, engine, settings  # noqa: E402
 from galtl.gui.app import (  # noqa: E402
@@ -992,3 +992,45 @@ def test_status_column_fits_translator_and_keeps_user_width(win, qtbot):
     e.set_target("譯2", "另一位很長很長很長很長的譯者")
     win.refresh_translators()
     assert hh.sectionSize(COL_STATUS) == 61
+
+
+def test_ui_language_simplified_converts_ui_not_data(qtbot, tmp_path):
+    from galtl.gui import i18n
+    from galtl.gui.app import COL_SPEAKER, COL_STATUS
+    assert i18n.install(QApplication.instance(), i18n.HANS)
+    try:
+        w = open_win(qtbot, tmp_path)
+        e = w.project.entries[0]
+        e.speaker, e.note = "說話者", "備註資料"
+        w.model.set_target(e, "這是譯文，檔案設定")  # 資料裡剛好有介面也有的詞
+        w.show()
+        w.table.selectRow(0)
+        qtbot.waitUntil(lambda: w.isVisible())
+        menus = [a.text() for a in w.menuBar().actions()]
+        assert menus == ["文件", "编辑", "协作", "翻译", "查看"]  # 含用語轉換：檔案→文件、檢視→查看
+        tb = [a.text() for a in w.findChildren(QToolBar)[0].actions()]
+        assert "储存" in tb or "保存" in tb
+        assert w.scenes.item(0).text() == "全部场景" and w.scenes.item(1).text() == "s01"
+        assert w.status_filter.itemText(0) == "全部状态" and w.translator_filter.itemText(0) == "全部译者"
+        assert w.model.headerData(COL_SPEAKER, Qt.Horizontal) == "说话人"
+        assert w.model.data(w.model.index(0, COL_STATUS)).startswith("已翻译")
+        w.statusBar().showMessage(f"已另存備份到 {tmp_path / '備份'}")
+        assert w.statusBar().currentMessage() == f"已另存备份到 {tmp_path / '備份'}"  # 路徑不轉
+        # 使用者資料原樣
+        assert w.editor.target.toPlainText() == "這是譯文，檔案設定" and e.target == "這是譯文，檔案設定"
+        assert w.model.data(w.model.index(0, COL_SPEAKER)) == "說話者" and e.note == "備註資料"
+        assert w.model.data(w.model.index(0, 3)) == "這是譯文，檔案設定"
+        assert settings.user_name() in w.model.data(w.model.index(0, COL_STATUS))
+        w.close()
+    finally:
+        i18n.uninstall()
+    from galtl.gui.app import STATUS_TEXT
+    assert STATUS_TEXT["translated"] == "已翻譯"  # 還原，不影響其他測試
+
+
+def test_ui_strings_catalog():
+    from galtl.gui import i18n
+    cat = i18n.collect()
+    assert "儲存" in cat["literals"] and any(t.startswith("已另存備份到 ") for t in cat["templates"])
+    tr = i18n.Converter(cat, lambda s: s.replace("備份", "备份").replace("儲存", "保存"))
+    assert tr("儲存") == "保存" and tr("隨便的資料 儲存") == "隨便的資料 儲存"

@@ -25,6 +25,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: 收集介面字串（簡體介面用；打包版沒有 .py 原始碼）
+        run: python -m galtl.gui.i18n
       - run: pip install ".[gui]" pyinstaller
       - name: 下載內建底字型（Noto Sans CJK，固定版本與雜湊）
         run: python packaging/fetch_font.py

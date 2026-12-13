@@ -46,6 +46,7 @@ from galtl.project import Entry, Project, merge
 from galtl.tools import compat as compat_tool
 from galtl.tools import zhconv
 
+from . import i18n
 from . import mt as mtui
 from . import theme
 from .preview import PreviewPanel
@@ -873,6 +874,13 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, s=step: self.zoom_text(s))
             view.addAction(a)
         view.addSeparator()
+        lang_menu = view.addMenu("介面語言（重新啟動後生效）")
+        lang_group = QActionGroup(self)
+        for code, name in i18n.LANGS.items():
+            a = QAction(name, self, checkable=True, checked=code == i18n.current())
+            a.triggered.connect(lambda _=False, c=code: self.set_ui_lang(c))
+            lang_group.addAction(a)
+            lang_menu.addAction(a)
         scale_menu = view.addMenu("介面縮放（重新啟動後生效）")
         group = QActionGroup(self)
         current = float(QSettings("galtl", "gui").value("ui_scale", 1.0))
@@ -1049,11 +1057,11 @@ class MainWindow(QMainWindow):
             s = stats.setdefault(e.scene, [0, 0])
             s[0] += e.status in ("translated", "reviewed")
             s[1] += 1
-        all_item = QListWidgetItem("全部場景")
+        all_item = QListWidgetItem(i18n.tr("全部場景"))
         all_item.setData(PROGRESS_ROLE, (sum(d for d, _ in stats.values()), len(self.project.entries)))
         self.scenes.addItem(all_item)
         for scene, (d, n) in stats.items():
-            item = QListWidgetItem(scene or "（未分場景）")
+            item = QListWidgetItem(scene or i18n.tr("（未分場景）"))
             item.setData(Qt.UserRole, scene)
             item.setData(PROGRESS_ROLE, (d, n))
             self.scenes.addItem(item)
@@ -1498,6 +1506,10 @@ class MainWindow(QMainWindow):
         super().resizeEvent(ev)
         if hasattr(self, "fit_timer"):
             self.refit()
+
+    def set_ui_lang(self, code: str):
+        QSettings("galtl", "gui").setValue(i18n.KEY, code)
+        QMessageBox.information(self, "介面語言", f"已設為{i18n.LANGS[code]}，重新啟動程式後生效。")
 
     def set_ui_scale(self, k: float):
         QSettings("galtl", "gui").setValue("ui_scale", k)
