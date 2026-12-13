@@ -11,7 +11,7 @@
 | [`bgi/`](bgi/) | BGI / Ethornell，`BurikoCompiledScriptVer1.00`（`.arc` 解包后无扩展名） | `engine.py`（GUI 引擎 `bgi`）、`bgi_arc.py`、`bgi_res.py` | 操心術０、操心術∞、放課後催眠倶樂部 1/2 |
 | [`qlie/`](qlie/) | QLIE，`GameData/*.pack`（FilePackVer3.0 加密封包）+ CP932 `.s` | `pack.py`、`engine.py`（GUI 引擎 `qlie`） | 放課後催眠倶樂部3 |
 | [`topcat/`](topcat/) | TOPCAT，`.TCT` | `tct_script.py` | 操心術３ |
-| [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，`.SNX` | `lcse.py` | 大催眠 |
+| [`lcse/`](lcse/) | LC-ScriptEngine / Nexton LikeC，资料档＋`.lst` + `.SNX` | `engine.py`（GUI 引擎 `lcse`）、`lst.py`、`snx.py`、`lcse.py` | 大催眠 |
 | [`med/`](med/) | DxLib MED（`MDE0`，Fudegaki 加密），无扩展名 | `med.py`、`config_saiminz.json` | サイミンＺ |
 | [`emote/`](emote/) | PSB 容器（`PSB\0`，KiriKiri 的 psbfile.dll / Emote 系） | `extract_scn_text.py`（外部 FreeMote Toolkit，`--freemote` 指定路径，来源见下表） | 発情スイッチ |
 
