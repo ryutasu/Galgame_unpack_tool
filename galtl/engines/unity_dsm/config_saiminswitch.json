@@ -1,0 +1,8 @@
+{
+  "games": ["催眠スイッチ"],
+  "engine": "Unity 自製腳本（GameMaterial/data.dsm）",
+  "note": "密碼與 salt 取自 Managed/Assembly-CSharp.dll 的 LoadScenarioScript.ReadFile／DecryptString（RijndaelManaged＋Rfc2898DeriveBytes）。",
+  "password": "pass",
+  "salt": "saltは必ず8バイト以上",
+  "iterations": 1000
+}
