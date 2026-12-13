@@ -150,15 +150,21 @@ def setup(backend: str = "cuda", progress: Callable[[str, int, int], None] | Non
           cancel: threading.Event | None = None) -> None:
     """下載模型與 llama-server 並解壓。progress(檔名, 已完成, 總數)。"""
     cfg = Config.load()
-    root = home(cfg)
     for item in downloads(backend):
         if item["kind"] == "model" and cfg.model_path:
             continue  # 使用者自選的模型檔：不下載、不驗雜湊
-        path = download(item, root / "downloads" if item["kind"] == "llama" else root,
-                        (lambda d, t, n=item["name"]: progress(n, d, t)) if progress else None, cancel)
-        if item["kind"] == "llama":
-            with zipfile.ZipFile(path) as z:
-                z.extractall(root / f"llama-{LLAMA_TAG}-{backend}")  # extractall 會擋掉 .. 與絕對路徑
+        install(item, backend, (lambda d, t, n=item["name"]: progress(n, d, t)) if progress else None, cancel)
+
+
+def install(item: dict, backend: str = "cuda", progress: Progress | None = None,
+            cancel: threading.Event | None = None) -> Path:
+    """下載 downloads() 的一項到存放位置；llama-server 的壓縮檔順便解壓。取消時 .part 保留，下次續傳。"""
+    root = home()
+    path = download(item, root / "downloads" if item["kind"] == "llama" else root, progress, cancel)
+    if item["kind"] == "llama":
+        with zipfile.ZipFile(path) as z:
+            z.extractall(root / f"llama-{LLAMA_TAG}-{backend}")  # extractall 會擋掉 .. 與絕對路徑
+    return path
 
 
 # ---- 設定 ----

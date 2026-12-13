@@ -12,10 +12,13 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, Signal
+import time
+
+from PySide6.QtCore import QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QRadioButton, QButtonGroup, QSpinBox,
+    QHeaderView, QLabel, QProgressBar, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QRadioButton, QButtonGroup, QSpinBox,
     QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -57,10 +60,10 @@ def combo(items, current) -> QComboBox:
 class MtSettingsDialog(QDialog):
     """下載本機模型（先說明大小、取得同意）、啟動/停止服務、外部位址、繁簡轉換。存回 Config。"""
 
-    def __init__(self, backend, server, run_task, parent=None):
+    def __init__(self, backend, server, run_task, open_downloads, parent=None):
         super().__init__(parent)
         self.setWindowTitle("自動翻譯設定")
-        self.backend, self.server, self.run_task = backend, server, run_task
+        self.backend, self.server, self.run_task, self.open_downloads = backend, server, run_task, open_downloads
         self.base = backend.Config.load()
         self.url = QLineEdit(self.base.base_url, placeholderText="留空：用本機的 Sakura 模型")
         self.model = QLineEdit(self.base.model)
@@ -174,25 +177,10 @@ class MtSettingsDialog(QDialog):
         self.refresh()
 
     def download(self):
-        gpu = self.gpu.currentData()
         if not self.cfg().home and not self.choose_home():  # 第一次下載前先讓使用者選位置，不預設塞進 C 槽
             return
         self.cfg().save()
-
-        def job(step):
-            cancel = threading.Event()
-
-            def progress(name, done, total):
-                try:
-                    step(f"下載 {name}：{size_text(done)} / {size_text(total)}", done / total if total else None)
-                except Exception:  # 使用者按了取消：Task.step 丟 Cancelled，轉成後端的 cancel 事件
-                    cancel.set()
-            try:
-                self.backend.setup(gpu, progress, cancel)
-            except self.backend.Cancelled:
-                pass
-            step("完成", 1.0)  # 使用者取消過的話這裡丟 Cancelled，不算失敗
-        self.run_task("下載自動翻譯模型", job, lambda _: self.refresh(), cancel_text="取消")
+        self.open_downloads(self.gpu.currentData(), self.refresh)
 
     def accept(self):
         self.cfg().save()
@@ -392,3 +380,209 @@ class MtBar(QWidget):
         lay.setContentsMargins(0, 0, 8, 0)
         lay.addWidget(self.label)
         lay.addWidget(self.stop)
+
+
+# ---- 下載視窗 ----
+
+class DownloadWorker(QThread):
+    """依序下載 items[start:]；每項經後端 install()（下載、驗雜湊、解壓）。暫停與取消都靠 cancel 事件，.part 留著續傳。"""
+    progress = Signal(int, object, object)   # 列, 已完成, 總數（位元組可能超過 int32，用 object）
+    state = Signal(int, str)                 # 列, done / paused / failed:原因
+
+    def __init__(self, backend, gpu, items, start, parent=None):
+        super().__init__(parent)
+        self.backend, self.gpu, self.items, self.start_row = backend, gpu, items, start
+        self.cancel = threading.Event()
+
+    def run(self):
+        for row in range(self.start_row, len(self.items)):
+            try:
+                self.backend.install(self.items[row], self.gpu, lambda d, t, r=row: self.progress.emit(r, d, t),
+                                     self.cancel)
+            except self.backend.Cancelled:
+                self.state.emit(row, "paused")
+                return
+            except Exception as err:  # 網路斷線、雜湊不符等：停在這一項，讓使用者按重試
+                self.state.emit(row, f"failed:{err}")
+                return
+            self.state.emit(row, "done")
+
+
+class DownloadWindow(QDialog):
+    """下載自動翻譯模型：每個檔案的大小、進度、速度、剩餘時間與狀態；可暫停/繼續、取消、重試、開啟資料夾。
+    關掉視窗下載照常在背景進行，從狀態列的下載鈕再叫出來。"""
+    COLS = ("檔案", "大小", "進度", "速度", "剩餘時間", "狀態")
+    changed = Signal()  # 狀態變了（狀態列跟著更新）
+
+    def __init__(self, backend, gpu, items, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("下載自動翻譯模型")
+        self.resize(820, 260)
+        self.backend, self.gpu, self.items = backend, gpu, items
+        self.worker: DownloadWorker | None = None
+        self.row = 0                       # 目前（或下一個）要下載的列
+        self.states = ["等待中"] * len(items)
+        self.samples: list[tuple[float, int]] = []  # 目前這一列的 (時間, 已完成)，算速度用
+        self.done_bytes = [0] * len(items)
+        self.totals = [f["size"] for f in items]
+        self.on_done = []
+        self.summary = QLabel(objectName="muted")
+        t = self.table = QTableWidget(len(items), len(self.COLS))
+        t.setHorizontalHeaderLabels(self.COLS)
+        t.verticalHeader().hide()
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        for r, f in enumerate(items):
+            t.setItem(r, 0, QTableWidgetItem(f["name"]))
+            bar = QProgressBar(maximum=1000, textVisible=True)
+            t.setCellWidget(r, 2, bar)
+            for c in (1, 3, 4, 5):
+                t.setItem(r, c, QTableWidgetItem(self.states[r] if c == 5 else ""))
+            self.show_row(r)
+        self.pause_btn = QPushButton("暫停")
+        self.cancel_btn = QPushButton("取消下載")
+        self.retry_btn = QPushButton("重試", objectName="primary")
+        folder_btn = QPushButton("開啟存放資料夾")
+        hide_btn = QPushButton("在背景下載")
+        self.pause_btn.clicked.connect(self.toggle_pause)
+        self.cancel_btn.clicked.connect(self.cancel_all)
+        self.retry_btn.clicked.connect(self.resume)
+        folder_btn.clicked.connect(self.open_folder)
+        hide_btn.clicked.connect(self.hide)
+        self.retry_btn.hide()
+        btns = QHBoxLayout()
+        for b in (self.pause_btn, self.retry_btn, self.cancel_btn, folder_btn):
+            btns.addWidget(b)
+        btns.addStretch()
+        btns.addWidget(hide_btn)
+        lay = QVBoxLayout(self)
+        lay.addWidget(t)
+        lay.addWidget(self.summary)
+        lay.addLayout(btns)
+        self.ticker = QTimer(self, interval=1000)  # 沒有新資料時速度也要往下掉
+        self.ticker.timeout.connect(lambda: self.show_row(self.row) if self.row < len(self.items) else None)
+
+    # 狀態
+    def running(self) -> bool:
+        return bool(self.worker and self.worker.isRunning())
+
+    def complete(self) -> bool:
+        return all(s == "完成" for s in self.states)
+
+    def percent(self) -> int:
+        total = sum(self.totals)
+        return int(sum(self.done_bytes) * 100 / total) if total else 0
+
+    def resume(self):
+        if self.running() or self.complete():
+            return
+        self.row = next(i for i, s in enumerate(self.states) if s != "完成")
+        for r in range(self.row, len(self.items)):
+            self.set_state(r, "等待中")
+        self.samples = []
+        w = self.worker = DownloadWorker(self.backend, self.gpu, self.items, self.row, self)
+        w.progress.connect(self.on_progress)
+        w.state.connect(self.on_state)
+        w.finished.connect(self.update_buttons)
+        self.set_state(self.row, "下載中")
+        self.ticker.start()
+        w.start()
+        self.update_buttons()
+
+    def toggle_pause(self):
+        if self.running():
+            self.worker.cancel.set()  # 後端丟 Cancelled，.part 留著
+        else:
+            self.resume()
+
+    def cancel_all(self):
+        """停止並刪掉還沒下載完的暫存檔（已完成的檔案保留）。"""
+        if self.running():
+            self.worker.cancel.set()
+            self.worker.wait()
+        home = self.backend.home()
+        for r, f in enumerate(self.items):
+            if self.states[r] != "完成":
+                for d in (home, home / "downloads"):
+                    (d / (f["name"] + ".part")).unlink(missing_ok=True)
+                self.done_bytes[r] = 0
+                self.set_state(r, "已取消")
+        self.update_buttons()
+
+    def open_folder(self):
+        home = self.backend.home()
+        home.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(home)))
+
+    # 進度
+    def on_progress(self, row, done, total):
+        if row != self.row:
+            self.row, self.samples = row, []
+            self.set_state(row, "下載中")
+        now = time.monotonic()
+        self.samples = [x for x in self.samples if now - x[0] < 3] + [(now, done)]  # 近 3 秒的平均速度
+        self.done_bytes[row] = done
+        if total:
+            self.totals[row] = total
+        self.show_row(row)
+
+    def on_state(self, row, state):
+        if state == "done":
+            self.done_bytes[row] = self.totals[row] or self.done_bytes[row]
+            self.set_state(row, "完成")
+            if row + 1 < len(self.items):
+                self.row, self.samples = row + 1, []
+                self.set_state(self.row, "下載中")
+        elif state == "paused":
+            self.set_state(row, "已暫停")
+        else:
+            self.set_state(row, "失敗：" + state.split(":", 1)[1])
+        self.show_row(row)
+        if self.complete():
+            self.ticker.stop()
+            for fn in self.on_done:
+                try:
+                    fn()
+                except RuntimeError:  # 設定視窗已經關了
+                    pass
+
+    def set_state(self, row, text):
+        self.states[row] = text
+        self.table.item(row, 5).setText(text)
+        self.update_buttons()
+
+    def speed(self) -> float:
+        if len(self.samples) < 2 or time.monotonic() - self.samples[-1][0] > 3:
+            return 0.0
+        (t0, d0), (t1, d1) = self.samples[0], self.samples[-1]
+        return (d1 - d0) / (t1 - t0) if t1 > t0 else 0.0
+
+    def show_row(self, r):
+        t, done, total = self.table, self.done_bytes[r], self.totals[r]
+        t.item(r, 1).setText(size_text(total))
+        bar = t.cellWidget(r, 2)
+        bar.setValue(int(done * 1000 / total) if total else 0)
+        bar.setFormat(f"{done * 100 / total:.1f}%" if total else size_text(done) if done else "")
+        live = r == self.row and self.states[r] == "下載中"
+        v = self.speed() if live else 0.0
+        t.item(r, 3).setText(f"{size_text(int(v))}/s" if v else "")
+        left = (total - done) / v if v and total else 0
+        t.item(r, 4).setText(f"{int(left // 60)} 分 {int(left % 60)} 秒" if left else "")
+        self.summary.setText(f"共 {size_text(sum(self.totals))}，已完成 {self.percent()}%　存放位置：{self.backend.home()}")
+
+    def update_buttons(self):
+        running = self.running()
+        failed = any(s.startswith("失敗") for s in self.states)
+        done = self.complete()
+        self.pause_btn.setText("暫停" if running else "繼續")
+        self.pause_btn.setVisible(not done and not failed)
+        self.retry_btn.setVisible(failed and not running)
+        self.cancel_btn.setEnabled(not done)
+        self.changed.emit()
+
+    def status_text(self) -> str:
+        if self.complete():
+            return "模型下載完成"
+        if any(s.startswith("失敗") for s in self.states):
+            return "模型下載失敗"
+        return f"下載模型 {self.percent()}%" + ("" if self.running() else "（已暫停）")
