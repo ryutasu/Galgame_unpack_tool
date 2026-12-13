@@ -661,7 +661,40 @@ def _fake_compat(tmp_path, monkeypatch):
     (base / compat.ROUNDED_LICENSE).write_bytes(b"ofl")
     monkeypatch.setattr(compat, "BIN_DIR", bins)
     monkeypatch.setattr(fontgen, "BASE_DIR", base)
+    from galtl.gui import app
+    monkeypatch.setattr(app.FontDialog, "exec", lambda self: app.QDialog.Accepted)  # 字型照預設
     return compat
+
+
+def _tiny_font(path, chars, family="Tiny Test"):
+    """只有 chars 這幾個字的 TrueType 字型（測缺字檢查用）。"""
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    names = [".notdef", *(f"g{ord(c):x}" for c in chars)]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(names)
+    fb.setupCharacterMap({ord(c): f"g{ord(c):x}" for c in chars})
+    fb.setupGlyf({n: TTGlyphPen(None).glyph() for n in names})
+    fb.setupHorizontalMetrics({n: (1000, 0) for n in names})
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupNameTable({"familyName": family, "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    fb.save(str(path))
+    return path
+
+
+def test_font_choices_and_missing_chars(tmp_path, monkeypatch):
+    compat = _fake_compat(tmp_path, monkeypatch)
+    base = tmp_path / "basefont"
+    assert [c[0] for c in compat.font_choices("zh-Hans")] == ["GalTL 圓體（預設）"]  # 沒下載的不列
+    (base / "Yozai-Medium.ttf").write_bytes(b"ttf")
+    (base / "OFL-Yozai.txt").write_bytes(b"ofl")
+    label, family, path, files = compat.font_choices("zh-Hans")[1]
+    assert family == "Yozai Medium" and [f.name for f in files] == ["Yozai-Medium.ttf", "OFL-Yozai.txt"]
+    font = _tiny_font(tmp_path / "own.ttf", "軟體")
+    assert compat.font_family(font) == "Tiny Test"
+    assert compat.missing_chars(font, ["軟體 OK", "軟件", "件\n"]) == {"件": 2, "O": 1, "K": 1}
 
 
 def test_export_locale_free_multi_language(tmp_path, monkeypatch):
@@ -684,8 +717,11 @@ def test_export_locale_free_multi_language(tmp_path, monkeypatch):
         (tmp_path / lang / "font" / "GalTL Gothic.ttf").write_bytes(b"ttf")
         (tmp_path / lang / "font" / "安裝說明.txt").write_text("x", encoding="utf-8")  # 免轉區不需要安裝說明
         projects[lang] = out
+    (tmp_path / "Xiaolai-Regular.ttf").write_bytes(b"xl")
     export_game(game, projects, dest, compat={"engine": CompatEngine, "mode": "multi",
-                                              "fonts": {"zh-Hant": "GalTL Gothic"}})
+                                              "fonts": {"zh-Hant": "GalTL Gothic"},
+                                              "font_files": {"zh-Hans": [tmp_path / "Xiaolai-Regular.ttf"]}})
+    assert (dest / "lang/zh-Hans/fonts/Xiaolai-Regular.ttf").read_bytes() == b"xl"  # 輸出時選的字型只給該語言
     assert (dest / "data01.arc").read_bytes() == b"original"  # 原版不覆蓋
     assert (dest / "lang/zh-Hant/data01.arc").read_bytes() == b"zh-Hant"
     assert (dest / "lang/zh-Hans/data01.arc").read_bytes() == b"zh-Hans"
@@ -1034,3 +1070,22 @@ def test_ui_strings_catalog():
     assert "儲存" in cat["literals"] and any(t.startswith("已另存備份到 ") for t in cat["templates"])
     tr = i18n.Converter(cat, lambda s: s.replace("備份", "备份").replace("儲存", "保存"))
     assert tr("儲存") == "保存" and tr("隨便的資料 儲存") == "隨便的資料 儲存"
+
+
+def test_export_font_check_lists_missing_chars(win, tmp_path, monkeypatch):
+    """選了字型後用字型檔檢查譯文（轉換後的另一種中文也查），缺字列出字與句數，選「否」回去重選。"""
+    from galtl.gui import app
+    _fake_compat(tmp_path, monkeypatch)
+    for e, t in zip(win.project.entries, ["软件", "软"]):
+        e.set_target(t, "測試")
+    font = _tiny_font(tmp_path / "own.ttf", "软件")
+    picks = iter([{"zh-Hant": ("Tiny Test", font, [font]), "zh-Hans": ("Tiny Test", font, [font])},
+                  {"zh-Hant": ("GalTL Rounded TC", None, []), "zh-Hans": ("Tiny Test", font, [font])}])
+    monkeypatch.setattr(app.FontDialog, "chosen", lambda self: next(picks))
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.No)
+    compat = {}
+    assert win.ask_fonts(compat, ["zh-Hant", "zh-Hans"], "zh-Hans", False)
+    assert len(asked) == 1 and "繁體中文（Tiny Test）缺 1 個字：軟（2 句）" in asked[0] and "簡體中文" not in asked[0]
+    assert compat["fonts"] == {"zh-Hant": "GalTL Rounded TC", "zh-Hans": "Tiny Test"}
+    assert compat["font_files"] == {"zh-Hans": [font]}

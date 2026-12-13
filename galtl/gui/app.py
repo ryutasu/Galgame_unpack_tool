@@ -27,7 +27,7 @@ from PySide6.QtCore import (
     QAbstractTableModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSettings, QSize, Qt, QThread, QTimer, QUrl,
     Signal,
 )
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
     QApplication, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -261,7 +261,7 @@ def export_game(game: Path, out, dest: Path, exclude=(), step=_quiet, extras=(),
         jobs.update({prefix + r.as_posix(): o / r for r in game_outputs(o, extras)})  # 成品優先
     fonts = {lang: o.parent / "font" for lang, o in outs.items()}  # 借字字型、授權與安裝說明
     if compat:  # 免轉區：字型由元件私有載入，玩家不必安裝
-        jobs.update(compat_tool.files(game, compat["engine"], list(outs), compat["mode"], fonts))
+        jobs.update(compat_tool.files(game, compat["engine"], list(outs), compat["mode"], fonts, compat.get("font_files")))
     elif (font := next(iter(fonts.values()))).is_dir():  # 一般版：玩家要先安裝，交付時跟著遊戲走
         jobs.update({f"{FONT_DIR}/{r.as_posix()}": font / r for r in _files(font)})
     total = sum(src.stat().st_size for src in jobs.values()) or 1
@@ -554,6 +554,70 @@ FONT_HELP = ("支援的引擎打包時會把遊戲字型設定換成這個名字
              "用借字表的引擎（QLIE 等）：填「產生借字字型」時取的名字。\n"
              "KiriKiri：填玩家電腦已安裝的中文字型名（例如 Microsoft JhengHei），不是借字字型。")
 LANGS = {"zh-Hant": "繁體中文", "zh-Hans": "簡體中文"}
+
+
+FONT_SAMPLE = {"zh-Hant": "永和國語漢字，你好！", "zh-Hans": "永和国语汉字，你好！"}
+OWN_FONT = "選擇自己的字型檔…"
+
+
+class FontDialog(QDialog):
+    """免轉區輸出的字型：每個語言一個下拉清單（每項用該字型畫預覽），可改用自己的字型檔。
+
+    chosen() = {語言: (GDI 家族名, 字型檔或 None, 要放進成品的檔案)}。project_font 是專案的「遊戲用字型名稱」，有填就是預設。
+    """
+
+    def __init__(self, parent, langs, project_font: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("輸出字型")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("選擇遊戲裡顯示中文用的字型（字型會放進成品、私有載入，玩家不必安裝）："))
+        self.boxes = {}
+        for lang in langs:
+            box = QComboBox()
+            items = compat_tool.font_choices(lang)
+            if project_font:
+                items.insert(0, (f"專案設定：{project_font}", project_font, None, []))
+            for label, family, path, files in items:
+                self._add(box, lang, label, family, path, files)
+            box.addItem(OWN_FONT)
+            box.activated.connect(lambda i, b=box, lg=lang: self._own(b, lg) if b.itemText(i) == OWN_FONT else None)
+            lay.addWidget(QLabel(LANGS.get(lang, lang)))
+            lay.addWidget(box)
+            self.boxes[lang] = box
+        lay.addWidget(QLabel("自己的字型檔：授權由你自行確認（要允許隨遊戲散佈）。"))
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+
+    @staticmethod
+    def _add(box, lang, label, family, path, files, index=None):
+        qt_family = None
+        if path:
+            fid = QFontDatabase.addApplicationFont(str(path))
+            qt_family = (QFontDatabase.applicationFontFamilies(fid) or [None])[0] if fid >= 0 else None
+        text = f"{label}　{FONT_SAMPLE.get(lang, '')}"
+        i = box.count() if index is None else index
+        box.insertItem(i, text, (family, path, files))
+        if qt_family:
+            box.setItemData(i, QFont(qt_family, 14), Qt.FontRole)
+        return i
+
+    def _own(self, box, lang):
+        path, _ = QFileDialog.getOpenFileName(self, "選擇字型檔", "", "字型 (*.ttf *.otf *.ttc)")
+        if path:
+            try:
+                family = compat_tool.font_family(Path(path))
+            except Exception as e:  # 壞檔或不是字型
+                QMessageBox.warning(self, "選擇字型檔", f"讀不到這個字型：{e}")
+            else:
+                box.setCurrentIndex(self._add(box, lang, f"自己的字型：{family}", family, Path(path), [Path(path)],
+                                              box.count() - 1))
+                return
+        box.setCurrentIndex(0)
+
+    def chosen(self) -> dict:
+        return {lang: box.currentData() for lang, box in self.boxes.items()}
 
 
 class OptionsDialog(QDialog):
@@ -1726,6 +1790,35 @@ class MainWindow(QMainWindow):
 
         return self.run_task("產生借字字型", run, done)
 
+    def ask_fonts(self, compat, langs, src, idiom) -> bool:
+        """選每個語言的字型，並用字型檔檢查該語言（含自動轉換的另一種中文）全部譯文有沒有缺字。取消回傳 False。"""
+        texts = [e.target for e in self.project.entries if e.target]
+        while True:
+            dlg = FontDialog(self, langs, self.project.options.get(FONT_KEY, ""))
+            if dlg.exec() != QDialog.Accepted:
+                return False
+            chosen = dlg.chosen()
+            gaps = []
+            for lang, (family, path, _files) in chosen.items():
+                if path is None:  # 只有名稱（系統字型）：查不了
+                    continue
+                lines = texts if lang == src else [zhconv.convert(t, src, lang, idiom) for t in texts]
+                try:
+                    miss = compat_tool.missing_chars(path, lines)
+                except Exception:  # shortcut: 字型檔讀不了就不檢查，元件載入時照樣會試；有人回報再改成擋下
+                    continue
+                if miss:
+                    top = sorted(miss.items(), key=lambda kv: -kv[1])
+                    gaps.append(f"{LANGS.get(lang, lang)}（{family}）缺 {len(miss)} 個字："
+                                + "、".join(f"{c}（{n} 句）" for c, n in top[:20]) + ("…" if len(top) > 20 else ""))
+            if gaps and QMessageBox.question(
+                    self, "字型缺字", "\n\n".join(gaps) + "\n\n缺的字在遊戲裡會顯示成空白方框。\n"
+                    "選「是」照樣輸出，選「否」回去換字型。") != QMessageBox.Yes:
+                continue
+            compat["fonts"] = {lang: family for lang, (family, _p, _f) in chosen.items()}
+            compat["font_files"] = {lang: files for lang, (_fam, _p, files) in chosen.items() if files}
+            return True
+
     @staticmethod
     def _multi_note(compat) -> str:
         """繁簡雙語輸出的完成說明：兩個啟動檔、另一種中文是自動轉換的、圖示有沒有換成。"""
@@ -1809,6 +1902,8 @@ class MainWindow(QMainWindow):
         other = next((lang for lang in langs if lang != src), None)
         idiom = True
         if other and (idiom := self.ask_idiom(src, other)) is None:
+            return None
+        if compat and not self.ask_fonts(compat, langs, src, idiom):
             return None
         # 免轉區需要的引擎選項（例如 KiriKiri 的 locale_free）：成品不是這樣打包的就代為開啟、輸出前重新打包
         need = {k: v for k, v in (getattr(cls, "compat_options", {}) if compat else {}).items()
