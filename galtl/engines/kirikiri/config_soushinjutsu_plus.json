@@ -1,0 +1,53 @@
+{
+  "games": [
+    "操心術+",
+    "操心術＋",
+    "soushin_ps4_plus"
+  ],
+  "note": "XP3 條目雖標加密旗標但內容是明文（自動偵測為 const 0），.ks 為 CP932。說話人 [charnmtag item=]、語音 [setag cmd=voice item=]、立繪 [char1tag]/[char2tag]（item 即圖檔名，off 為清除）。 選項文字在 [menutag item1~3=] 的屬性裡（text_attrs）。mctag/drugtag/flagtag/effecttag 的日文屬性是程式比對用的關鍵字，不可翻譯，所以不抽。",
+  "kag": {
+    "voice": {
+      "setag": {
+        "attr": "item",
+        "when": {
+          "cmd": "voice"
+        }
+      }
+    },
+    "bg": {
+      "bgtag": "item",
+      "effecttag": "item2"
+    },
+    "sprite": {
+      "char1tag": "item",
+      "char2tag": [
+        "item1",
+        "item2"
+      ]
+    },
+    "sprite_replace": [
+      "char1tag",
+      "char2tag"
+    ],
+    "off_values": [
+      "off"
+    ],
+    "speaker": [
+      "^\\s*\\[charnmtag\\s+item=[\"']?(?P<name>[^\"'\\]]*?)[\"']?\\s*\\]"
+    ],
+    "speaker_end": [
+      "pr",
+      "p",
+      "pg",
+      "cm",
+      "er"
+    ],
+    "text_attrs": {
+      "menutag": [
+        "item1",
+        "item2",
+        "item3"
+      ]
+    }
+  }
+}

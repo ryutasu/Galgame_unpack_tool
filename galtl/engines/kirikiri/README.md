@@ -113,3 +113,15 @@ KAG 抽取与回写、TLG 预览，成品为 `patch.xp3`。旧的 `decrypt_ks.py
 | 存档路径（`CreateDirectoryA`；`我的文件\<maker>\<标题>`） | 作品名的汉字三种码页都有 | 能：不要翻译 `APP_TITLE`／存档资料夹名 |
 | 安装路径（`GetModuleFileNameA`） | 游戏目录名含系统码页没有的字时会读不到封包 | 不能：请放纯 ASCII 路径，或用免转区元件（回传 8.3 短档名） |
 | plugin（`extrans.dll`、`wuvorbis.dll`） | 二进位，与语系无关 | 不需处理 |
+
+## 操心術+（2006，KiriKiri2；2026-12 静态分析）
+
+- 只有单一 `data.xp3`（v1 头）。条目都标了加密旗标，但内容是明文：自动侦测为固定 XOR `{'const': 0}`（`xp3.py` 的候选含整包固定 1 字节 XOR）。没有 `.tpm`。
+- `.ks`/`.tjs` 是 CP932 明文（无 BOM），译文照常写成 UTF-16LE+BOM。免转区时用 `locale_free`。
+- `system/Initialize.tjs` 会挂载 `patch.xp3` 与 `patch2.xp3`…，所以 patch 方式适用。`data.xp3.sig` 为 ECC/MD5 签名档，exe 内找不到对 `.xp3` 签名的检查（待实机确认）。
+- 巨集对应在 `config_soushinjutsu_plus.json`：说话人 `[charnmtag item=]`（只对下一个 `[pr]` 有效）、语音 `[setag cmd=voice item=]`、背景 `[bgtag item=]`/`[effecttag item2=]`、立绘 `[char1tag item=]`/`[char2tag item1= item2=]`（值即图档名，`off` 为清除）、选项 `[menutag item1~3=]` 的属性文字。
+  `mctag`/`drugtag`/`flagtag`/`effecttag` 的日文属性是脚本比对用的关键字，不能翻，所以不抽。
+
+通用规则（`ks.DEFAULT_RULES`，默认值不影响旧作）：`text_attrs`（属性文字抽成 kind="choice"，回写一律加双引号、不可含 `"` `]`）、
+`sprite_replace`、`off_values`、规则值 `{"attr", "when"}`、sprite 多属性；值以 `&` 开头（TJS 式）不当资源名。
+另修正：标签内引号里的 `]` 不再被当成标签结尾；以 `[` 开头的未闭合标签行不当本文。前者让催眠日記系统脚本少了 318 条程式码碎片（剧本条目不变）。
