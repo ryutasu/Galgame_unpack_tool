@@ -769,6 +769,8 @@ class MainWindow(QMainWindow):
         self.project: Project | None = None
         self.engine: engine.Engine | None = None
         self.task: Task | None = None
+        self.task_dlg: QProgressDialog | None = None
+        self.quit_pending = False  # 關窗時工作還在跑：做完自動關
         self.pixmaps: dict[str, QPixmap | None] = {}  # 已解碼的預覽圖；None = 引擎沒有這張
         self.loader = ImageLoader(self)
         self.loader.loaded.connect(self.on_image_loaded)
@@ -935,6 +937,10 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         export_act = act("輸出完整遊戲", "apply", lambda: self.export_game(), toolbar=False,  # 放工具列最右側
                          tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
+        file_menu.addSeparator()
+        quit_act = file_menu.addAction("結束", self.close)
+        quit_act.setShortcut("Ctrl+Q")
+        quit_act.setMenuRole(QAction.QuitRole)
         tr_menu = self.menuBar().addMenu("翻譯")
         act("自動翻譯", "translate", self.auto_translate, menu=tr_menu,
             tip="用本機或外部模型翻譯未譯的句子，結果標為「機翻待校」")
@@ -1087,13 +1093,18 @@ class MainWindow(QMainWindow):
         if self.task and self.task.isRunning() and not self.task.wait(500):
             self.statusBar().showMessage("還有工作在背景進行，請等它完成", 4000)
             return None
-        dlg = QProgressDialog(title, cancel_text, 0, 0, self)
+        # 每個進度框都能關：可安全中斷的給「取消」；不能中斷的（寫到一半會留下不完整的檔案）說明原因，
+        # 關掉視窗只是隱藏，工作照常在背景完成，進度改顯示在狀態列
+        note = "" if cancel_text else "\n\n這個步驟不能中途停止（停在一半會留下不完整的檔案）。\n可以先關掉這個視窗，完成後會通知你。"
+        dlg = QProgressDialog(title + note, cancel_text or "隱藏視窗", 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
 
         def progress(stage, fraction):
-            dlg.setLabelText(stage)
+            dlg.setLabelText(stage + note)
+            if not dlg.isVisible():
+                self.statusBar().showMessage(f"{title}：{stage}" + (f" {fraction:.0%}" if fraction is not None else ""))
             if fraction is None:
                 dlg.setRange(0, 0)  # 比例未知：不定進度
             else:
@@ -1112,9 +1123,17 @@ class MainWindow(QMainWindow):
             dlg.canceled.connect(lambda: setattr(task, "cancelled", True))
             task.failed.connect(lambda msg: msg or (on_cancel and on_cancel()))
         task.finished.connect(dlg.close)
+        task.finished.connect(lambda: self.statusBar().clearMessage())
+        task.finished.connect(self.close_after_task)
         task.start()
         dlg.show()
+        self.task_dlg = dlg
         return task
+
+    def close_after_task(self):
+        if self.quit_pending:
+            self.quit_pending = False
+            QTimer.singleShot(0, self.close)
 
     def new_project(self, game, root, cls, options=None):
         if not self.confirm_discard():
@@ -2075,14 +2094,28 @@ class MainWindow(QMainWindow):
                 self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))
 
     def closeEvent(self, ev):
-        self.stop_translate(wait=True)
         if self.task and self.task.isRunning():
             if self.task.cancellable:
-                self.task.cancelled = True  # 輸出完整遊戲：下一個區塊就停，不必等整份複製完
-            self.task.wait()  # 解包/打包寫到一半就關會留下半套檔案
+                self.task.cancelled = True  # 輸出完整遊戲、試跑：下一個區塊就停
+                self.task.wait()
+            else:  # 解包/打包寫到一半就關會留下半套檔案：不卡住視窗，問要不要等它做完再關
+                title = self.task_dlg.windowTitle() if self.task_dlg else "背景工作"
+                ans = QMessageBox.question(
+                    self, "工作還沒完成",
+                    f"「{title}」還在進行，這個步驟不能中途停止（停在一半會留下不完整的檔案）。\n\n"
+                    "要等它完成後自動關閉 YumeTrans 嗎？",
+                    QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Yes)
+                if ans == QMessageBox.Yes:
+                    self.quit_pending = True
+                    if self.task_dlg:
+                        self.task_dlg.show()
+                ev.ignore()
+                return
+        self.stop_translate(wait=True)
         if not self.confirm_discard():
             ev.ignore()
             return
+        self.preview.pop_act.setChecked(False)  # 獨立預覽視窗沒有父視窗，不收掉的話程式不會結束
         if self.downloads and self.downloads.running():  # 停下載；.part 留著，下次續傳
             self.downloads.worker.cancel.set()
             self.downloads.worker.wait()

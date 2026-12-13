@@ -1173,3 +1173,112 @@ def test_ui_language_download_window(qtbot, tmp_path):
         assert btn.text() == "模型下载失败"
     finally:
         i18n.uninstall()
+
+
+def _closes(qtbot, w):
+    """視窗要能用 Esc 與 close() 關掉（標題列關閉鈕走的就是 close()）。"""
+    from PySide6.QtTest import QTest
+    w.show()
+    qtbot.waitExposed(w)
+    QTest.keyClick(w, Qt.Key_Escape)
+    assert not w.isVisible(), f"{type(w).__name__} 按 Esc 沒關"
+    w.show()
+    w.close()
+    assert not w.isVisible(), f"{type(w).__name__} close() 後還看得到"
+
+
+def test_every_window_can_close(win, qtbot, monkeypatch, tmp_path):
+    from collections import Counter
+    from galtl.gui import mt as mtui
+    from galtl.gui.app import FontDialog
+    from galtl.gui.merge import MergeDialog
+    win.mt = FakeMt()
+    dialogs = [
+        OptionsDialog(win.project.options, win),
+        FontDialog(win, ["zh-Hant"]),
+        MergeDialog(win.project, win),
+        mtui.MtSettingsDialog(win.mt, win.mt, win.run_task, lambda *a: None, win),
+        mtui.GlossaryDialog({}, Counter(), win),
+        mtui.TranslateDialog("s01", 1, 3, win),
+        mtui.DownloadWindow(SlowDownloads(tmp_path), "cuda", [{"name": "a.gguf", "size": 10, "kind": "model"}], win),
+    ]
+    for d in dialogs:
+        _closes(qtbot, d)
+    # 獨立預覽視窗：Esc 關掉就把畫布搬回去；主視窗關閉時也一併收掉
+    win.preview.pop_act.setChecked(True)
+    pop = win.preview.pop_win
+    _closes(qtbot, pop)
+    assert not win.preview.pop_act.isChecked()
+    win.preview.pop_act.setChecked(True)
+    pop = win.preview.pop_win
+    win.close()
+    assert not pop.isVisible() and not win.isVisible()
+
+
+def test_file_menu_has_quit(qtbot):
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.show()
+    quit_act = next(a for a in w.menuBar().actions()[0].menu().actions() if a.text() == "結束")
+    quit_act.trigger()
+    assert not w.isVisible()
+
+
+def test_progress_dialog_explains_and_hides_and_close_waits(win, qtbot, monkeypatch):
+    import threading
+    win.show()
+    gate = threading.Event()
+    seen = []
+    task = win.run_task("打包輸出", lambda step: (step("寫回", 0.5), gate.wait(5)), seen.append)
+    dlg = win.task_dlg
+    qtbot.waitUntil(lambda: "寫回" in dlg.labelText())
+    assert "不能中途停止" in dlg.labelText()
+    btn = dlg.findChild(QPushButton)
+    assert btn.text() == "隱藏視窗"
+    btn.click()
+    assert not dlg.isVisible() and task.isRunning()  # 只是隱藏，工作照常進行
+    # 這時關主視窗：不卡住，問要不要做完再關（預設回答 Yes 才會等）
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or QMessageBox.Yes)
+    win.close()
+    assert asked and "不能中途停止" in asked[0] and win.isVisible() and win.quit_pending
+    gate.set()
+    qtbot.waitUntil(lambda: not win.isVisible(), timeout=5000)
+    assert seen
+
+
+def test_cancellable_progress_dialog_has_cancel(win, qtbot):
+    import threading
+    gate = threading.Event()
+    cancelled = []
+
+    def run(step):
+        while not gate.wait(0.02):
+            step("試跑", None)
+
+    task = win.run_task("嘗試解包", run, lambda r: None, cancel_text="取消", on_cancel=lambda: cancelled.append(1))
+    dlg = win.task_dlg
+    btn = dlg.findChild(QPushButton)
+    assert btn.text() == "取消" and "不能中途停止" not in dlg.labelText()
+    btn.click()
+    qtbot.waitUntil(lambda: not task.isRunning(), timeout=3000)
+    gate.set()
+    qtbot.waitUntil(lambda: cancelled == [1])
+
+
+def test_merge_dialog_close_while_loading_waits_without_freezing(win, qtbot, monkeypatch):
+    import threading
+    from galtl import collab as collab_mod
+    from galtl.gui.merge import MergeDialog
+    gate = threading.Event()
+    monkeypatch.setattr(collab_mod, "from_game", lambda *a: gate.wait(5) and collab_mod.from_project(win.project.root, "C"))
+    told = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: told.append(a[2]))
+    dlg = MergeDialog(win.project, win)
+    qtbot.addWidget(dlg)
+    dlg.show()
+    task = dlg.add_game(str(win.project.root), "C")
+    dlg.reject()
+    assert told and dlg.isVisible() and task.isRunning()  # 不卡住：說明原因，讀完再自動關
+    gate.set()
+    qtbot.waitUntil(lambda: not dlg.isVisible(), timeout=5000)

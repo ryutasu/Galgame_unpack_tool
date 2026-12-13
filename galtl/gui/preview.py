@@ -400,6 +400,12 @@ class _PopWindow(QWidget):
         self.setWindowTitle("畫面預覽")
         self.addAction(act)
 
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(e)
+
     def closeEvent(self, e):
         if self.act.isChecked():
             self.act.setChecked(False)  # 觸發 set_popped(False) 把畫布搬回去
