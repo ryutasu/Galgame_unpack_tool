@@ -6,7 +6,7 @@ import pytest
 
 from galtl.engines.kirikiri import KiriKiriEngine, ks, xp3
 
-FILTERS = [{'shift': 3, 'add': 0, 'inv': False}, {'shift': 0, 'add': 1, 'inv': True}]
+FILTERS = [{'shift': 3, 'add': 0, 'inv': False}, {'shift': 0, 'add': 1, 'inv': True}, {'const': 0}, {'const': 0x5a}]
 
 
 @pytest.mark.parametrize('filt', FILTERS)
