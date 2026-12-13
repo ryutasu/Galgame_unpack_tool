@@ -109,7 +109,7 @@ Windows 系統字型（微軟正黑體、雅黑等）的授權不允許隨遊戲
 
 ## 注意事項
 
-- 授權：[CC BY-NC-SA 4.0](LICENSE)（姓名標示、非商業性、相同方式分享）。© 2026 YumeTrans 貢獻者。
+- 授權：[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hant)（姓名標示、非商業性、相同方式分享）。© 2026 YumeTrans 貢獻者。
 - 本工具**嚴禁商業使用**，開發者對使用本工具造成的問題不負任何責任。
 - 用到的第三方程式、字型與模型各依其授權，見 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 - 倉庫內不含任何遊戲檔案、劇本或譯文；回報問題時也請不要貼上劇本內容，改用工具產生的診斷檔。
