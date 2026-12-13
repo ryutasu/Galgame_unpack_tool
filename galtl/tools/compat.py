@@ -32,6 +32,14 @@ NOTO = {"ja": "Noto Sans CJK JP", "zh-Hant": "Noto Sans CJK TC", "zh-Hans": "Not
 ROUNDED = {"ja": "J", "zh-Hant": "TC", "zh-Hans": "SC"}  # 預設圓體 GalTL Rounded <字尾>
 ROUNDED_LICENSE = "OFL-ResourceHanRounded.txt"
 FONT_EXT = {".ttf", ".otf", ".ttc"}
+# 輸出時可選的內建字型（packaging/fetch_font.py 下載，SIL OFL）：顯示名, {語言: (字型檔, GDI 家族名, 授權檔)}
+_XL, _YZ = ("Xiaolai-Regular.ttf", "Xiaolai", "OFL-Xiaolai.txt"), ("Yozai-Medium.ttf", "Yozai Medium", "OFL-Yozai.txt")
+FONT_CHOICES = [
+    ("小賴字體（可愛手寫）", {"zh-Hant": _XL, "zh-Hans": _XL}),
+    ("悠哉字體（可愛手寫）", {"zh-Hant": _YZ, "zh-Hans": _YZ}),
+    ("霞鶩文楷（手寫楷書）", {"zh-Hant": ("LXGWWenKaiTC-Medium.ttf", "LXGW WenKai TC Medium", "OFL-LXGWWenKaiTC.txt"),
+                         "zh-Hans": ("LXGWWenKai-Medium.ttf", "LXGW WenKai Medium", "OFL-LXGWWenKai.txt")}),
+]
 _NOT_GAME = re.compile(r"uninst|bhvc|setup|config|launcher|_(JP|CHT|CHS)$", re.I)
 
 
@@ -63,8 +71,10 @@ def _langs(langs) -> list[str]:
     return [langs] if isinstance(langs, str) else list(langs)
 
 
-def files(game: Path, engine_cls, langs, mode: str, font_dirs: dict[str, Path | None]) -> dict[str, Path]:
-    """要放進成品的元件檔案 {相對路徑: 來源}（不含 ini 與各語言的成品）。font_dirs = {語言: 專案的 font/}。"""
+def files(game: Path, engine_cls, langs, mode: str, font_dirs: dict[str, Path | None],
+          font_files: dict[str, list[Path]] | None = None) -> dict[str, Path]:
+    """要放進成品的元件檔案 {相對路徑: 來源}（不含 ini 與各語言的成品）。font_dirs = {語言: 專案的 font/}；
+    font_files = {語言: 輸出時選的字型與授權檔}，放進 lang/<語言>/fonts/ 給該語言私有載入。"""
     langs = _langs(langs)
     exe = main_exe(game)
     if exe is None:
@@ -87,6 +97,46 @@ def files(game: Path, engine_cls, langs, mode: str, font_dirs: dict[str, Path | 
         for f in sorted(font_dir.rglob("*")) if font_dir and font_dir.is_dir() else []:
             if f.is_file() and (f.suffix.lower() in FONT_EXT or f.name.upper().startswith("OFL")):
                 out[f"lang/{lang}/fonts/{f.name}"] = f
+    for lang, extra in (font_files or {}).items():
+        for f in extra:
+            out[f"lang/{lang}/fonts/{f.name}"] = f
+    return out
+
+
+def font_choices(lang: str) -> list[tuple[str, str, Path | None, list[Path]]]:
+    """輸出對話框的字型清單：(顯示名, GDI 家族名, 字型檔, 要放進成品的檔案)。第一項是預設圓體；字型檔不在就不列。"""
+    base = fontgen.BASE_DIR
+    rounded = _rounded(lang)
+    out = [("GalTL 圓體（預設）" if rounded else "Noto Sans CJK（預設）", default_font(lang),
+            rounded or (base / fontgen.BASE_FONT if (base / fontgen.BASE_FONT).is_file() else None), [])]
+    for label, per_lang in FONT_CHOICES:
+        if lang in per_lang:
+            name, family, lic = per_lang[lang]
+            if (base / name).is_file():
+                out.append((label, family, base / name, [base / name, base / lic]))
+    return out
+
+
+def font_family(path: Path) -> str:
+    """自備字型檔的家族名（GDI 用 name ID 1）；TTC 取第一個字型。"""
+    from fontTools.ttLib import TTFont
+    with TTFont(path, fontNumber=0, lazy=True) as f:
+        name = f["name"].getDebugName(1)
+    if not name:
+        raise ValueError(f"讀不到 {Path(path).name} 的字型名稱")
+    return name
+
+
+def missing_chars(font: Path, texts) -> dict[str, int]:
+    """texts 裡字型沒有的字：{字: 用到它的句數}。空白與控制字元不算。"""
+    from fontTools.ttLib import TTFont
+    with TTFont(font, fontNumber=0, lazy=True) as f:
+        cmap = f.getBestCmap() or {}
+    out: dict[str, int] = {}
+    for t in texts:
+        for c in set(t):
+            if ord(c) not in cmap and c.isprintable() and not c.isspace():
+                out[c] = out.get(c, 0) + 1
     return out
 
 
