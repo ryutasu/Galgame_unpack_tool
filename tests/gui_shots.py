@@ -39,6 +39,8 @@ def main():
     if os.environ.get("SHOT_FONT"):  # 例如裝上 Noto Sans TC，重現使用者電腦上的字型
         QFontDatabase.addApplicationFont(os.environ["SHOT_FONT"])
     theme.apply(app)
+    from galtl.gui import i18n
+    i18n.install(app, os.environ.get("SHOT_LANG"))  # zh-Hans：簡體介面
     tmp = Path(tempfile.mkdtemp())
     game = tmp / "game"
     (game / "res").mkdir(parents=True)

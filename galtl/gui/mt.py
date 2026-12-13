@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .i18n import tr  # 表格儲存格不經過元件 setter，簡體介面要自己轉
+
 
 MACHINE = "machine"           # 機翻待校
 ISSUES = "mt_issues"          # Entry.meta：檢查未過的原因（後端寫入）
@@ -437,7 +439,7 @@ class DownloadWindow(QDialog):
             bar = QProgressBar(maximum=1000, textVisible=True)
             t.setCellWidget(r, 2, bar)
             for c in (1, 3, 4, 5):
-                t.setItem(r, c, QTableWidgetItem(self.states[r] if c == 5 else ""))
+                t.setItem(r, c, QTableWidgetItem(tr(self.states[r]) if c == 5 else ""))
             self.show_row(r)
         self.pause_btn = QPushButton("暫停")
         self.cancel_btn = QPushButton("取消下載")
@@ -536,7 +538,7 @@ class DownloadWindow(QDialog):
         elif state == "paused":
             self.set_state(row, "已暫停")
         else:
-            self.set_state(row, "失敗：" + state.split(":", 1)[1])
+            self.set_state(row, f"失敗：{state.split(':', 1)[1]}")
         self.show_row(row)
         if self.complete():
             self.ticker.stop()
@@ -548,7 +550,7 @@ class DownloadWindow(QDialog):
 
     def set_state(self, row, text):
         self.states[row] = text
-        self.table.item(row, 5).setText(text)
+        self.table.item(row, 5).setText(tr(text))
         self.update_buttons()
 
     def speed(self) -> float:
@@ -559,7 +561,7 @@ class DownloadWindow(QDialog):
 
     def show_row(self, r):
         t, done, total = self.table, self.done_bytes[r], self.totals[r]
-        t.item(r, 1).setText(size_text(total))
+        t.item(r, 1).setText(tr(size_text(total)))
         bar = t.cellWidget(r, 2)
         bar.setValue(int(done * 1000 / total) if total else 0)
         bar.setFormat(f"{done * 100 / total:.1f}%" if total else size_text(done) if done else "")
@@ -567,7 +569,7 @@ class DownloadWindow(QDialog):
         v = self.speed() if live else 0.0
         t.item(r, 3).setText(f"{size_text(int(v))}/s" if v else "")
         left = (total - done) / v if v and total else 0
-        t.item(r, 4).setText(f"{int(left // 60)} 分 {int(left % 60)} 秒" if left else "")
+        t.item(r, 4).setText(tr(f"{int(left // 60)} 分 {int(left % 60)} 秒") if left else "")
         self.summary.setText(f"共 {size_text(sum(self.totals))}，已完成 {self.percent()}%　存放位置：{self.backend.home()}")
 
     def update_buttons(self):

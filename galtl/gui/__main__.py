@@ -7,7 +7,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 
-from . import theme
+from . import i18n, theme
 from .app import MainWindow
 
 ICON = Path(__file__).with_name("icon.png")
@@ -38,11 +38,12 @@ def self_test() -> int:
     from galtl.tools import zhconv
     opencc_ok = (zhconv.convert("软件", "zh-Hans", "zh-Hant") == "軟體"  # OpenCC 字典檔是資料檔，確認有打包進去
                  and zhconv.convert("軟體", "zh-Hant", "zh-Hans") == "软件")
+    ui_ok = bool(i18n.catalog()["literals"])  # 打包版靠建置時產生的 ui_strings.json
     MainWindow().close()
     print("engines", names, "presets", presets, "child", child, "fontgen", font_ok, "base font", base,
-          "compat", compat_ok, "opencc", opencc_ok)
+          "compat", compat_ok, "opencc", opencc_ok, "ui strings", ui_ok)
     return 0 if (names and names == child and any(presets.values()) and font_ok and compat_ok and opencc_ok
-                 and ICON.is_file()) else 1
+                 and ui_ok and ICON.is_file()) else 1
 
 
 def main() -> int:
@@ -57,6 +58,7 @@ def main() -> int:
     app.setApplicationName("YumeTrans")
     app.setWindowIcon(QIcon(str(ICON)))
     theme.apply(app)
+    i18n.install(app)  # 檢視 → 介面語言選了簡體時
     win = MainWindow()
     if len(sys.argv) > 1:
         win.open_project(sys.argv[1])
