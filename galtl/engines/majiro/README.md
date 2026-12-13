@@ -8,19 +8,21 @@
 
 ## GUI 引擎（`majiro`）
 
-`engine.py` 是完整的 Engine 外掛：偵測 `MajiroArcV3.000` 封包 → 解出含台詞的 `.mjo` → 抽取 → 回寫 → 重建同名 `.arc`。
+`engine.py` 是完整的 Engine 外掛：偵測 `MajiroArcV3.000` 封包 → 解出含台詞的 `.mjo` → 抽取 → 回寫 → 輸出補丁封包 `update.arc`。
 
 | 項目 | 做法 |
 |---|---|
-| 封包 | `arc.py`：索引（雜湊排序）與檔名原樣保留，資料按原本實體順序重排；不改時重建與原檔逐位元組相同。只能替換既有檔案 |
+| 封包 | `arc.py`：`write` 替換既有檔重建（不改時與原檔逐位元組相同，verify 用）；`write_patch` 建只含改動檔的新封包，雜湊沿用原封包的值、索引依雜湊排序 |
+| 搜尋順序 | exe 先找 `update*`、`fastdata*`，再 `scenario*`、`data*`…（見 `docs/locale-majiro.md`）；unpack 照這個順序取腳本 |
+| 成品 | `out/update.arc`（遊戲已有 `update*.arc` 時取更高編號），原封包不動；檔尾附 `GALTL-PATCHED` 標記，unpack 會略過自家補丁（`allow_patched` 時照解） |
 | 抽取 | 每個 `text`(0x840) 是一句；「【名字】」後接 `line` 的是說話人，名字另列 `_names#n`，譯一次套全部 |
 | 回寫 | `mjo_lib.rebuild`：換字串後重算相對跳轉（0x82c 等與 0x847）、`switch` 表、入口表與主入口，再重新加密 |
 | 中文 | CP932 沒有的字自動借字（同 BGI/QLIE），輸出 `galtl_charmap.json` |
-| 成品 | `out/scenario.arc`，覆蓋遊戲裡的同名檔 |
-| 免轉區 | 代理 `winmm.dll`（exe 靜態匯入），存檔 `savedata\`；尚未做 exe 靜態分析與實機確認 |
+| 預覽 | 設定檔 `functions` 標出背景、立繪、語音函式；`image.py` 把 `.rct`（含 TC01 差分）／`.rc8` 轉 PNG，`<名>_.rc8` 是遮罩 |
+| 免轉區 | 代理 `winmm.dll`（exe 靜態匯入），存檔 `savedata\`；分析與給相容元件的需求見 `docs/locale-majiro.md` |
 
-3つの催眠：12 個腳本、6,492 句＋11 個說話人名；全部改成不同長度的譯文後，跳轉結構與原檔一致，重新解包讀得回譯文。
-沒做：選項與系統介面字串（`pushstr`，多半是檔名）、遊戲畫面預覽（`.rct`/`.rc8` 圖檔未轉換）。
+3つの催眠：12 個腳本、6,492 句＋11 個說話人名；預覽資料：背景 242/243、立繪 271/276、語音 1,748/1,761 找得到檔案（其餘是遊戲裡本來就沒有的檔）。
+沒做：選項與系統介面字串（`pushstr`，多半是檔名）。
 
 ## 格式特征
 

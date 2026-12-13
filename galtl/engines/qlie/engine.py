@@ -33,7 +33,7 @@ import re
 import shutil
 from pathlib import Path
 
-from galtl.engine import Engine, register
+from galtl.engine import NOTHING_TO_PACK, Engine, register
 from galtl.engines.bgi import bgi_inject
 from galtl.project import Entry
 
@@ -356,7 +356,7 @@ class QlieEngine(Engine):
         for pack_name, name, body in self._font_files(game_dir, state, font) if font else ():
             changed.setdefault(pack_name, {})[name] = body
         if not changed:
-            raise ValueError("沒有任何改動的腳本，先 inject")
+            raise ValueError(NOTHING_TO_PACK)
         (out_dir / "GameData").mkdir(parents=True, exist_ok=True)
         cmap = self._charmap(work_dir)
         if cmap:  # 實際套用的借字表：做借字字型、多人合併時從成品還原譯文用

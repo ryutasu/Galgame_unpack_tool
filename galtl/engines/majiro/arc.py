@@ -5,7 +5,8 @@
 資料依檔名順序連續存放（和索引順序不同）。
 只做「替換既有檔案的內容」：索引順序、雜湊、檔名原樣保留，資料按原本的實體順序重排，
 不改任何檔時重建結果與原檔逐位元組相同。
-shortcut: 不能新增檔案（雜湊演算法未確認），要加檔時再補。
+write_patch 另建只含改動檔的新封包（補丁用）：雜湊沿用原封包裡同名檔的值，所以不必知道雜湊演算法。
+exe 以雜湊二分搜尋索引（bsearch，每筆 16 位元組），找不到才往下一個封包找，見 docs/locale-majiro.md。
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAGIC = b"MajiroArcV3.000\0"
+MARK = b"GALTL-PATCHED\0"  # 本工具產生的補丁封包附在檔尾；exe 只照索引的偏移讀，不看檔尾
 
 
 @dataclass
@@ -78,3 +80,27 @@ def write(src: Path, repl: dict[str, bytes], dst: Path) -> None:
                     f.seek(e.offset)
                     out.write(f.read(e.size))
     tmp.replace(dst)
+
+
+def is_patched(path: Path) -> bool:
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        if f.tell() < len(MARK):
+            return False
+        f.seek(-len(MARK), 2)
+        return f.read() == MARK
+
+
+def write_patch(files: list[tuple[str, int, bytes]], dst: Path) -> None:
+    """新封包：files = [(檔名, 雜湊, 內容)]。索引依雜湊排序（exe 用二分搜尋）、資料依檔名排序，檔尾加 MARK。"""
+    files = sorted(files, key=lambda f: f[1])
+    blob = b"".join(n.encode("cp932") + b"\0" for n, _, _ in files)
+    name_off = 0x1C + 16 * len(files)
+    pos = data_off = name_off + len(blob)
+    offs = {}
+    for n, _, body in sorted(files, key=lambda f: f[0]):
+        offs[n] = pos
+        pos += len(body)
+    table = b"".join(struct.pack("<QII", h, offs[n], len(b)) for n, h, b in files)
+    Path(dst).write_bytes(MAGIC + struct.pack("<III", len(files), name_off, data_off) + table + blob
+                          + b"".join(b for _, _, b in sorted(files, key=lambda f: f[0])) + MARK)

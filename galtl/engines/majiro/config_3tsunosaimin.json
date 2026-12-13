@@ -1,6 +1,7 @@
 {
   "games": [
-    "3つの催眠"
+    "3つの催眠",
+    "三つの催眠"
   ],
   "game": "3つの催眠",
   "engine": "Majiro (.mjo)",
@@ -25,7 +26,8 @@
     "0x979D1F16": "bgm_stop",
     "0x5F271E74": "wait",
     "0x718EF651": "script",
-    "0xF18B54CD": "chapter"
+    "0xF18B54CD": "chapter",
+    "0x812AFDF0": "voice"
   },
-  "functions_note": "syscall 哈希 → 语义，由调用形态与参数字符串反推（image=背景/CG，sprite=立绘，bgm=音乐，script=章节跳转，chapter=场景标记）。换游戏需重新推断。"
+  "functions_note": "syscall 哈希 → 语义，由调用形态与参数字符串反推（image=背景/CG，sprite=立绘，bgm=音乐，voice=语音（下一句），script=章节跳转，chapter=场景标记）。换游戏需重新推断。"
 }
