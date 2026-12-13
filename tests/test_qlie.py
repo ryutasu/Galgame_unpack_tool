@@ -210,10 +210,11 @@ def test_named_dialect_roundtrip(game, tmp_path):
     body = text.read(next(e for e in text.entries if e.name.endswith("a.s"))).decode("cp932")
     text.close()
     assert "％kaa_0001\r\n【甲】\r\n「早安」" in body and "【うえ】\r\n「一」\r\n「二」\r\n「三」\r\n【甲】" in body
-    for f in (tmp_path / "out" / "GameData").iterdir():
-        f.replace(g / "GameData" / f.name)
+    done = tmp_path / "done"  # 另拷一份：eng 還快取著原封包的 mmap，Windows 上覆寫不了
+    shutil.copytree(g, done)
+    shutil.copy(tmp_path / "out" / "GameData" / "data0.pack", done / "GameData" / "data0.pack")
     again = engine.get("qlie")(dict(NAMED_OPTS, allow_patched=True))
-    again.unpack(g, tmp_path / "w2")
+    again.unpack(done, tmp_path / "w2")
     assert [e.id for e in again.extract(tmp_path / "w2")] == [e.id for e in entries]
 
 
