@@ -4,7 +4,7 @@ from ctypes import wintypes
 from pathlib import Path
 from fontTools.ttLib import TTFont, TTCollection
 
-REPOS = ["lxgw/kose-font", "lxgw/yozai-font", "ButTaiwan/iansui",
+REPOS = [
          "justfont/open-huninn-font", "chiron-fonts/chiron-goround-tc", "max32002/JasonHandwriting",
          "Buernia/ChillRound", "nowar-fonts/Nowar-Rounded", "adobe-fonts/source-han-serif"]
 GFONTS = ["ofl/zcoolkuaile", "ofl/mplusrounded1c", "ofl/zenmarugothic", "ofl/kleeone", "ofl/hachimarupop"]
@@ -52,7 +52,7 @@ def gdi_check(path, family):
     old = gdi.SelectObject(DC, f)
     buf = ctypes.create_unicode_buffer(64)
     gdi.GetTextFaceW(DC, 64, buf)
-    tm = (ctypes.c_long * 8)()
+    tm = (ctypes.c_long * 16)()
     gdi.GetTextMetricsW(DC, tm)
     gdi.SelectObject(DC, old); gdi.DeleteObject(f)
     return n, buf.value, tm[7]
