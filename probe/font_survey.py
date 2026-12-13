@@ -4,7 +4,7 @@ from ctypes import wintypes
 from pathlib import Path
 from fontTools.ttLib import TTFont, TTCollection
 
-REPOS = ["lxgw/LxgwWenKai", "lxgw/LxgwWenkaiTC", "lxgw/kose-font", "lxgw/yozai-font", "ButTaiwan/iansui",
+REPOS = ["lxgw/kose-font", "lxgw/yozai-font", "ButTaiwan/iansui",
          "justfont/open-huninn-font", "chiron-fonts/chiron-goround-tc", "max32002/JasonHandwriting",
          "Buernia/ChillRound", "nowar-fonts/Nowar-Rounded", "adobe-fonts/source-han-serif"]
 GFONTS = ["ofl/zcoolkuaile", "ofl/mplusrounded1c", "ofl/zenmarugothic", "ofl/kleeone", "ofl/hachimarupop"]
@@ -87,19 +87,24 @@ def scan(d, label):
     print(f"   {label} license files in assets: {lic}")
 
 
-for repo in REPOS:
-    print(f"\n## {repo}", flush=True)
+import traceback
+
+
+def do_repo(repo):
     try:
         info = get(f"https://api.github.com/repos/{repo}")
         print("   repo license:", (info.get("license") or {}).get("spdx_id"))
         rel = get(f"https://api.github.com/repos/{repo}/releases/latest")
         print("   release:", rel["tag_name"], "assets:", [(a["name"], a["size"] >> 20) for a in rel["assets"]])
     except Exception as e:
-        print("   ERROR", e); continue
+        print("   ERROR", e); return
+    have_font = any(re.search(r"\.(ttf|otf|ttc)$", a["name"], re.I) for a in rel["assets"])
     d = W / repo.replace("/", "_"); d.mkdir(exist_ok=True)
     for a in rel["assets"]:
         nmz = a["name"]
         if SKIP.search(nmz) and not nmz.lower().endswith(".zip") or a["size"] > 400 << 20:
+            continue
+        if have_font and nmz.lower().endswith(".zip"):
             continue
         if not re.search(r"\.(ttf|otf|ttc|zip)$", nmz, re.I) or re.search(r"woff|web", nmz, re.I):
             continue
@@ -110,6 +115,15 @@ for repo in REPOS:
             (d / nmz).write_bytes(data)
     scan(d, repo)
 
+
+for repo in REPOS:
+    print(f"\n## {repo}", flush=True)
+    try:
+        do_repo(repo)
+    except BaseException:
+        traceback.print_exc(file=sys.stdout)
+    sys.stdout.flush()
+
 for g in GFONTS:
     print(f"\n## google/fonts {g}", flush=True)
     d = W / g.replace("/", "_"); d.mkdir(exist_ok=True)
@@ -118,5 +132,5 @@ for g in GFONTS:
             if it["name"].endswith((".ttf", ".txt")):
                 (d / it["name"]).write_bytes(get(it["download_url"], raw=True))
         scan(d, g)
-    except Exception as e:
-        print("   ERROR", e)
+    except BaseException:
+        traceback.print_exc(file=sys.stdout)

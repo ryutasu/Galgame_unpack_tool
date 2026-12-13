@@ -11,7 +11,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install fonttools brotli
-      - run: python probe/font_survey.py
+      - shell: bash
+        run: python -u probe/font_survey.py 2>&1
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONIOENCODING: utf-8
