@@ -22,7 +22,7 @@ import json
 import shutil
 from pathlib import Path
 
-from galtl.engine import Engine, register
+from galtl.engine import NOTHING_TO_PACK, Engine, register
 from galtl.engines.bgi import bgi_inject
 from galtl.project import Entry
 
@@ -243,7 +243,7 @@ class TopcatEngine(Engine):
                 self.report(f"壓縮 {name}", n / len(names))
                 changed[item] = tcd.pack_tct(new.read_bytes())
         if not changed:
-            raise ValueError("沒有任何改動的腳本，先 inject")
+            raise ValueError(NOTHING_TO_PACK)
         out_dir.mkdir(parents=True, exist_ok=True)
         cmap = self._charmap(work_dir)
         if cmap:

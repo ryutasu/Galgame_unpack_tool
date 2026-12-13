@@ -235,6 +235,49 @@ static int kirikiri_main(void)
     return failures;
 }
 
+/* EnumFontFamiliesA 列全部：記下 SHIFTJIS 項目裡有沒有「ＭＳ ゴシック」、隨附字型，以及有沒有重複的家族 */
+static int fam_gothic, fam_noto, fam_dup, fam_n;
+static char fam_names[2048][LF_FACESIZE];
+
+static int CALLBACK on_family(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD type, LPARAM lp)
+{
+    int i;
+    (void)tm; (void)type; (void)lp;
+    for (i = 0; i < fam_n; i++)
+        if (!strcmp(fam_names[i], lf->lfFaceName)) fam_dup++;
+    if (fam_n < 2048) lstrcpynA(fam_names[fam_n++], lf->lfFaceName, LF_FACESIZE);
+    if (lf->lfCharSet == SHIFTJIS_CHARSET && !strcmp(lf->lfFaceName, SJIS_GOTHIC)) fam_gothic = 1;
+    if (lf->lfCharSet == SHIFTJIS_CHARSET && !strcmp(lf->lfFaceName, "Noto Sans CJK TC")) fam_noto = 1;
+    return 1;
+}
+
+/* Majiro 設定畫面：列字型塞進下拉選單，選中的名稱再拿回來建字型 */
+static void majiro_font_menu(void)
+{
+    HDC dc = CreateCompatibleDC(NULL);
+    HWND dlg, cb;
+    WCHAR wbuf[64];
+    char abuf[64];
+    EnumFontFamiliesA(dc, NULL, on_family, 0);
+    check(fam_gothic, "EnumFontFamiliesA reports [fonts] face as SHIFTJIS");
+    check(fam_noto, "EnumFontFamiliesA reports the private font as SHIFTJIS");
+    check(fam_n > 0 && !fam_dup, "EnumFontFamiliesA lists each family once");
+    DeleteDC(dc);
+    dlg = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    cb = CreateWindowExA(0, "COMBOBOX", "", WS_CHILD | CBS_DROPDOWNLIST, 0, 0, 100, 100, dlg, (HMENU)100, NULL, NULL);
+    SendMessageA(cb, CB_ADDSTRING, 0, (LPARAM)"Arial");
+    SendDlgItemMessageA(dlg, 100, CB_INSERTSTRING, 0, (LPARAM)SJIS_GOTHIC);
+    wbuf[0] = 0;
+    SendMessageW(cb, CB_GETLBTEXT, 0, (LPARAM)wbuf);
+    check(!lstrcmpW(wbuf, W_GOTHIC), "CB_INSERTSTRING SJIS shows Japanese");
+    check(SendMessageA(cb, CB_GETLBTEXTLEN, 0, 0) == 13, "CB_GETLBTEXTLEN in SJIS bytes");
+    abuf[0] = 0;
+    SendMessageA(cb, CB_GETLBTEXT, 0, (LPARAM)abuf);
+    check(!strcmp(abuf, SJIS_GOTHIC), "CB_GETLBTEXT returns SJIS bytes");
+    check(SendMessageA(cb, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)SJIS_GOTHIC) == 0, "CB_FINDSTRINGEXACT SJIS");
+    DestroyWindow(dlg);
+}
+
 int main(int argc, char **argv)
 {
     char buf[MAX_PATH * 2];
@@ -367,6 +410,7 @@ int main(int argc, char **argv)
         check(n1 != GDI_ERROR && n1 == n2 && g1.gmBlackBoxX == g2.gmBlackBoxX && g1.gmBlackBoxY == g2.gmBlackBoxY,
               "GetGlyphOutlineA borrowed char -> real glyph");
     }
+    majiro_font_menu();
 
     printf("%d failure(s)\n", failures);
     return failures;

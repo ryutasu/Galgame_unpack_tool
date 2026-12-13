@@ -97,7 +97,8 @@ def test_engine_roundtrip(tmp_path):
     assert [e.id for e in BgiEngine().extract(work)] == [e.id for e in entries]  # id 穩定
 
     eng.inject(work, entries)  # 不改譯文
-    eng.repack(work, out)
+    with pytest.raises(ValueError, match="沒有任何譯文"):
+        eng.repack(work, out)
     assert list(out.iterdir()) == [] and eng.verify(work) == []
 
     by["こんにちは。"].target = "你好"
@@ -357,6 +358,7 @@ def test_preview_meta_and_resource(tmp_path):
     assert eng.resource(work, "bg01").parent == work / "res"  # 第二次走快取
     assert eng.resource(work, "v001").suffix == ".ogg"
     assert eng.resource(work, "nope") is None
+    hello.target = "你好"
     eng.inject(work, list(entries.values()))
     eng.repack(work, out)
     stages = [s for s, _ in log]

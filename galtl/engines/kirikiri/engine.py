@@ -30,7 +30,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from galtl.engine import Engine, register
+from galtl.engine import NOTHING_TO_PACK, Engine, register
 from galtl.project import Entry
 
 from . import ks, tlg, xp3
@@ -208,7 +208,7 @@ class KiriKiriEngine(Engine):
         if self.options.get('locale_free'):
             files.update({k: v for k, v in self._unicode_files(work_dir).items() if k not in files})
         if not files:
-            raise ValueError('沒有任何譯文，先 inject')
+            raise ValueError(NOTHING_TO_PACK)
         files[MARKER] = b'galtl'
         state = self._state(work_dir)
         # 依解包時的封包決定名稱（自家補丁已在解包時略過），重打包會沿用同一個名稱覆蓋舊補丁
