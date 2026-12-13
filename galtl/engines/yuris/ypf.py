@@ -6,6 +6,12 @@
               + u8 種類 + u8 是否 zlib 壓縮 + u32 原長 + u32 包內長 + u64 偏移 + u32 資料雜湊
     雜湊為 MurmurHash2（seed 0）：檔名雜湊算明文檔名，資料雜湊算包內（壓縮後）位元組。
     資料之間有亂數填充，所以 write_ypf 不重排：原檔整份照抄，改過的檔接在檔尾、只改索引欄位。
+exe 怎麼讀（M.C.催眠研究，exe 是外殼，真正的引擎是附在檔尾 0x60000 起的 PE，位址以它的 0x400000 為基底）：
+    0x456b60 登記封包：只看 'YPF\0'、版本（0x1DF 或 ≥0xEA）、檔案數（全部封包合計 < 100000、封包 < 100）
+    0x45652f 建索引：從 0x20 讀「索引結尾偏移」那麼多位元組，只記每筆的檔名雜湊與欄位位置
+    0x439300 讀檔：到該筆欄位讀 是否壓縮/原長/包內長/u64 偏移/雜湊，跳到偏移讀包內長
+              （未壓縮時 0x439780 以 MurmurHash2 驗資料，壓縮時解壓失敗才驗）
+    沒有檢查檔案大小、索引是否涵蓋全部資料或整體校驗，所以偏移可以指向檔尾追加的資料，檔尾多出位元組也無妨。
 只支援版本 477 以上（64 位元偏移、MurmurHash2）；更舊或 500 版的換位表不同，detect 給低分不處理。
 """
 from __future__ import annotations
@@ -17,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MAGIC = b"YPF\0"
-MARK = b"GALTL-PATCHED\0"  # write_ypf 有替換檔案時接在檔尾，見 Ypf.patched
+LEGACY_MARK = b"GALTL-PATCHED\0"  # 舊版成品接在檔尾的標記，現改用旁邊的 galtl_patched.json；只留著認出舊成品
 _ENT = struct.Struct("<BBIIQI")
 _SWAPS = ((3, 72), (6, 53), (9, 11), (12, 16), (13, 19), (17, 25), (21, 27), (28, 30), (32, 35),
           (38, 41), (44, 47), (46, 50))
@@ -71,8 +77,8 @@ class Ypf:
             if not supported(self.version):
                 raise ValueError(f"{self.path.name}：YPF 版本 {self.version} 尚未支援（目前支援 477–499）")
             index = head + f.read(end - 0x20)
-            f.seek(-len(MARK), 2)
-            self.patched = f.read() == MARK
+            f.seek(-len(LEGACY_MARK), 2)
+            self.legacy_patched = f.read() == LEGACY_MARK
         size = self.path.stat().st_size
         self.entries: list[YpfEntry] = []
         o = 0x20
@@ -111,8 +117,8 @@ def write_ypf(src: Ypf, repl: dict[str, bytes], out: Path) -> None:
             raise KeyError(f"{src.path.name} 裡沒有 {sorted(unknown)}")
         with open(tmp, "r+b") as f:
             end = f.seek(0, 2)
-            if src.patched:
-                end -= len(MARK)
+            if src.legacy_patched:
+                end -= len(LEGACY_MARK)
             for name, data in repl.items():
                 e = src.by_name[name.lower()]
                 stored = zlib.compress(data, 9) if e.packed else data
@@ -121,7 +127,34 @@ def write_ypf(src: Ypf, repl: dict[str, bytes], out: Path) -> None:
                 f.seek(e.index_pos)
                 f.write(_ENT.pack(e.kind, e.packed, len(data), len(stored), end, murmur2(stored)))
                 end += len(stored)
-            f.seek(end)
-            f.write(MARK)
-            f.truncate()
+            f.truncate(end)
     tmp.replace(out)
+
+
+def exe_problem(path: Path) -> str | None:
+    """照 exe 讀封包的方式（見檔頭說明）檢查成品：版本、每筆資料在檔內、雜湊相符、壓縮的解得開且長度對。"""
+    name = Path(path).name
+    try:
+        y = Ypf(path)
+    except ValueError as e:
+        return str(e)
+    if y.version != 0x1DF and y.version < 0xEA:
+        return f"{name}：版本 {y.version} 不是遊戲認得的版本"
+    if len(y.entries) >= 100000:
+        return f"{name}：檔案數 {len(y.entries)} 超過遊戲上限"
+    with open(path, "rb") as f:
+        for e in y.entries:
+            f.seek(e.offset)
+            data = f.read(e.stored)
+            if murmur2(data) != e.hash:
+                return f"{name}：{e.name} 的雜湊和內容不符，遊戲會判定損壞"
+            if e.packed:
+                try:
+                    ok = len(zlib.decompress(data)) == e.size
+                except zlib.error:
+                    ok = False
+                if not ok:
+                    return f"{name}：{e.name} 解壓失敗或長度不符"
+            elif e.stored != e.size:
+                return f"{name}：{e.name} 未壓縮但兩個長度欄位不同"
+    return None

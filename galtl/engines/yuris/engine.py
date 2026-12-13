@@ -6,6 +6,8 @@ work_dir 結構：
     scripts/<包內路徑>   inject 寫出的 .ybn（每次從 orig 重算）
 repack 把改過的腳本寫回原本的封包，以「相對遊戲根目錄」的路徑輸出（例如 out_dir/pac/ysbin.ypf），
 直接覆蓋遊戲裡的同名檔即可。YU-RIS 不讀散檔，所以重建同名封包；未改的檔照原位元組保留。
+out_dir 另有 galtl_patched.json（同 BGI、Majiro）：記下成品與 SHA-1，隨遊戲交付，unpack 靠它認出漢化後的封包；
+封包本身不加標記（exe 讀法見 ypf.py）。舊版成品檔尾的標記仍認得。
 
 可翻譯的內容：
     WORD 指令        一行台詞或旁白；「名字「台詞」」形式時名字拆成說話人，台詞保留括號
@@ -32,9 +34,10 @@ from galtl.engines.bgi import bgi_inject
 from galtl.project import Entry
 
 from . import ybn
-from .ypf import MAGIC, Ypf, supported, write_ypf
+from .ypf import MAGIC, Ypf, exe_problem, supported, write_ypf
 
 NAMES_SCENE = "_names"
+PATCHED = "galtl_patched.json"  # 本工具成品的清單 {"engine", "files": {相對路徑: sha1}}
 NEED_CODES = ("WORD", "GOSUB", "IF", "ELSE", "LOOP", "RETURNCODE")
 # 名字「台詞」：名字 1–12 字、不含標點與括號，整句以對應的右括號收尾
 SPEAKER_RE = re.compile(r"^([^「」『』（）()\s、。，！？!?…―ー・]{1,12})(「.*」|『.*』)$", re.S)
@@ -113,6 +116,14 @@ class YurisEngine(Engine):
                 return 0.95 if supported(int.from_bytes(head[4:8], "little")) else 0.2
         return 0.0
 
+    @staticmethod
+    def _ours(game_dir: Path, pack: Ypf) -> bool:
+        """pack 是本工具的成品：galtl_patched.json 記的 sha1 相符，或是舊版檔尾有標記。"""
+        mark = game_dir / PATCHED
+        listed = json.loads(mark.read_text(encoding="utf-8")).get("files", {}) if mark.is_file() else {}
+        rel = pack.path.relative_to(game_dir).as_posix()
+        return pack.legacy_patched or listed.get(rel) == _sha1(pack.path)
+
     def _state(self, work_dir: Path) -> dict:
         return json.loads((Path(work_dir) / "yuris.json").read_text(encoding="utf-8"))
 
@@ -129,7 +140,7 @@ class YurisEngine(Engine):
                 break
         if pack is None:
             raise ValueError("找不到含 ysc.ybn 的腳本封包（通常是 ysbin.ypf）")
-        if pack.patched and not self.options.get("allow_patched"):
+        if self._ours(game_dir, pack) and not self.options.get("allow_patched"):
             raise ValueError(f"{pack.path.name} 是本工具輸出的漢化後檔案，請用原版遊戲解包")
         get = lambda suffix: next((e for n, e in pack.by_name.items() if n.endswith(suffix)), None)  # noqa: E731
         ysc, ystl = get("\\ysc.ybn"), get("\\yst_list.ybn")
@@ -257,6 +268,8 @@ class YurisEngine(Engine):
         dst.parent.mkdir(parents=True, exist_ok=True)
         self.report(f"重建 {state['pack']}", 0.0)
         write_ypf(Ypf(Path(state["game_dir"]) / state["pack"]), changed, dst)
+        (out_dir / PATCHED).write_text(json.dumps({"engine": self.name, "files": {state["pack"]: _sha1(dst)}},
+                                                  ensure_ascii=False, indent=1), encoding="utf-8")
         self.report("封包完成", 1.0)
 
     def verify(self, work_dir):
@@ -280,8 +293,15 @@ class YurisEngine(Engine):
                 write_ypf(pack, {}, out)
                 if _sha1(out) != state["sha1"]:
                     problems.append(f"{state['pack']}：原樣重建後與原檔不一致")
-                repl = {n: (work_dir / "orig" / n.replace("\\", "/")).read_bytes() for n in state["scripts"]}
+                # 有回寫就用回寫後的腳本（等同成品），否則用原腳本：重新寫入後要過得了 exe 的檢查、讀得回來
+                repl = {}
+                for n in state["scripts"]:
+                    f = work_dir / "scripts" / n.replace("\\", "/")
+                    repl[n] = (f if f.is_file() else work_dir / "orig" / n.replace("\\", "/")).read_bytes()
                 write_ypf(pack, repl, out)
+                bad = exe_problem(out)
+                if bad:
+                    problems.append(bad)
                 back = Ypf(out)
                 if any(back.read(back.by_name[n.lower()]) != b for n, b in repl.items()):
                     problems.append(f"{state['pack']}：重新寫入的腳本讀回不一致")
