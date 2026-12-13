@@ -1,0 +1,17 @@
+name: 字型調查（一次性）
+on:
+  push:
+    branches: ["claude/font-survey-*"]
+jobs:
+  survey:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install fonttools brotli
+      - run: python probe/font_survey.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONIOENCODING: utf-8
