@@ -10,7 +10,26 @@
 GARbro 里对应 `GameRes.Formats.Nexton.LstOpener`（Tag `LST`，只负责解包 `.lst` 容器，
 不解析 `.SNX`）。
 
-## 格式特征
+## GUI 引擎（`lcse`）
+
+`engine.py` 是完整的 Engine 外掛：偵測「資料檔＋同名 `.lst`」封包 → 解出含台詞的 `.SNX` → 抽取 → 回寫 → 重建同名封包。
+
+| 項目 | 做法 |
+|---|---|
+| 封包 | `lst.py`：`.lst` 索引（檔數／偏移／大小與 key×0x01010101 XOR，檔名逐位元組 XOR，key = `.lst` 第 4 位元組）；SNX 內容整檔與 key+1 XOR，圖片與聲音明文。只替換既有檔案，資料依原實體順序連續重排，不改時重建與原檔逐位元組相同（大催眠 `lcsebody1` 664 MB 實測 sha256 相同） |
+| 抽取 | `snx.py`：訊息（呼叫 44，含 `0x01` 的字串）＝說話人＋內文，說話人另列 `_names#n`；選項（呼叫 93）＝選單分組＋選項文字，分組另列 `_menus#n`；系統對話框（呼叫 77）。內文的 `0x01` 轉成換行，其他控制位元組顯示成 `<xx>` |
+| 回寫 | 換字串後重排文字區，改 push（`0x11 2 偏移`）指令的偏移；大催眠每個字串剛好被 push 一次 |
+| 中文 | CP932 沒有的字自動借字（同 BGI/QLIE/Majiro），輸出 `galtl_charmap.json` |
+| 字型 | `options.font_name` 有值時，把呼叫 30 的字型名（大催眠是 `ＭＳ ゴシック`，在 INIT）換掉 |
+| 預覽 | 語音（訊息旁的 ASCII 字串，對 `SoundPackSEVo` 的 OGG）、背景（呼叫 18 只帶一個字串時，對 `lcsebody1` 的 PNG），解析度 800×600。立繪沒做 |
+| 成品 | `out/lcsebody1` 與 `out/lcsebody1.lst`，覆蓋遊戲裡的同名檔 |
+| 免轉區 | 代理 `version.dll`（加殼 exe 的殼層匯入表有 VERSION.dll）；未實機確認 |
+
+大催眠：299 個 SNX，298 個是劇本（`NECEMEM` 不是劇本格式，原樣保留）；29,230 句訊息、210 個說話人、157 個選項（25 個選單分組）、26 個系統對話框字串。
+全部改成不同長度的譯文後重新解包，29,648 條全部讀得回譯文；真檔流程：解包 0.5 秒、抽取 0.4 秒、回寫＋重建約 18 秒。
+實機確認清單見 [docs/lcse-checklist.md](../../../docs/lcse-checklist.md)。
+
+## 格式特征（舊腳本 `lcse.py` 的說明）
 
 ```
 0x00  u32 func_count     指令条数
@@ -92,7 +111,7 @@ _unpacked/
   只把**非 ASCII** 的那条当正文，语音文件名归为资源。
 - 选项的**跳转目标**没有完整还原：`_TITLE` 的 `0a/08/15`、`_ROOT` 选项后跟的
   场景调用链都在代码区，但语义未全解；工具只保证「选项文本 + 菜单分组」。
-- 本工具只做提取，不做回封。回封可参考 `E:\Software\galgame\arc_conv-master\text_conv\lcse.c`
+- `lcse.py` 只做提取；回封已由 GUI 引擎 `lcse` 做（`lst.py`、`snx.py`）。旧参考： `E:\Software\galgame\arc_conv-master\text_conv\lcse.c`
   的 `lcse_get / lcse_put`（会处理文本偏移重定位）。
 - 参考资料：`E:\Software\galgame\FuckGalEngine\LC-ScriptEngine\` 的
   `lcse-text-export.cpp` / `lcse-unpack.cpp`。
