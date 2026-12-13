@@ -263,13 +263,19 @@ class Pack:
         self.data.release()
         self._mm.close()
 
+    def _crypt(self, e: PackEntry, data: bytes, decrypt: bool) -> bytes:
+        # 索引的加密方式欄：1 = 舊式（2009 年前後的作品，不用 key.fkey 與 exe 金鑰），其他 = v3
+        if e.method == 1:
+            return _crypt_v2(data, self.arc_key, decrypt)
+        return _crypt_v3(data, e.raw_name, self.arc_key, e.key_file, self.game_key, decrypt)
+
     def raw(self, e: PackEntry) -> bytes:
         return bytes(self.data[e.offset:e.offset + e.size])
 
     def read(self, e: PackEntry) -> bytes:
         data = self.raw(e)
         if e.method:
-            data = _crypt_v3(data, e.raw_name, self.arc_key, e.key_file, self.game_key, True)
+            data = self._crypt(e, data, True)
         if e.packed:
             data = decompress(data)
         return data
@@ -279,7 +285,7 @@ class Pack:
         data = plain  # 改過的檔一律不壓縮（遊戲本來就讀未壓縮的項目，如 data1–4）
         e.unpacked, e.packed = len(plain), 0
         if e.method:
-            data = _crypt_v3(data, e.raw_name, self.arc_key, e.key_file, self.game_key, False)
+            data = self._crypt(e, data, False)
         e.size = len(data)
         e.hash = arc_hash(data)  # 索引雜湊 = 包內原始位元組的 arc_hash
         return data

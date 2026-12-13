@@ -1,0 +1,7 @@
+{
+  "games": ["催眠遊戯"],
+  "engine": "QLIE FilePackVer3.0（HashVer1.3）",
+  "note": "劇本在 scenario\\（data6）。名字、語音、台詞各自一行：％語音、【名字】、「台詞」。",
+  "name_line": "^【(.+)】$",
+  "voice_line": "^％(\\S+)$"
+}
