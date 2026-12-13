@@ -876,6 +876,99 @@ static int WINAPI h_EnumFontsA(HDC dc, LPCSTR face, FONTENUMPROCA proc, LPARAM l
     return h_EnumFontFamiliesExA(dc, &lf, proc, lp, 0);
 }
 
+/* EnumFontFamiliesA（Majiro 設定畫面列字型，回呼只收 SHIFTJIS_CHARSET）：改走 W 版，名稱照 codepage 轉回。
+ * 列全部時每個家族只回報一次（支援日文的以 SHIFTJIS 回報，其餘回報第一個字元集，比照原函式），
+ * [fonts] 指定的原名與替換字型一律以 SHIFTJIS 回報：繁簡中文 Windows 上沒有日文字型、
+ * 私有載入的字型不以 SHIFTJIS 回報時，選單裡照樣選得到，選了也會換成隨附字型。 */
+struct fam_ctx {
+    FONTENUMPROCA proc;
+    LPARAM lp;
+    WCHAR (*seen)[LF_FACESIZE];
+    int n, cap, ret;
+    const WCHAR *report;  /* 非 NULL：補上的項目，以這個名稱、SHIFTJIS 回報一次 */
+};
+
+static BOOL fam_first(struct fam_ctx *f, const WCHAR *name)
+{
+    int i;
+    for (i = 0; i < f->n; i++)
+        if (!lstrcmpiW(f->seen[i], name)) return FALSE;
+    if (f->n == f->cap) {
+        int cap = f->cap ? f->cap * 2 : 256;
+        void *p = f->seen ? HeapReAlloc(GetProcessHeap(), 0, f->seen, cap * sizeof *f->seen) : xalloc(cap * sizeof *f->seen);
+        if (!p) return TRUE;
+        f->seen = p;
+        f->cap = cap;
+    }
+    lstrcpynW(f->seen[f->n++], name, LF_FACESIZE);
+    return TRUE;
+}
+
+static int CALLBACK fam_thunk(const LOGFONTW *lfw, const TEXTMETRICW *tmw, DWORD type, LPARAM lp)
+{
+    struct fam_ctx *f = (struct fam_ctx *)lp;
+    struct enum_ctx c;
+    ENUMLOGFONTEXW e = *(const ENUMLOGFONTEXW *)lfw;
+    NEWTEXTMETRICEXW t = *(const NEWTEXTMETRICEXW *)tmw;
+    char orig[LF_FACESIZE];
+    if (!fam_first(f, f->report ? f->report : lfw->lfFaceName)) return 1;
+    c.proc = f->proc; c.lp = f->lp; c.orig = NULL;
+    if (f->report) {
+        w2a(f->report, orig, LF_FACESIZE);
+        c.orig = orig;
+        e.elfLogFont.lfCharSet = SHIFTJIS_CHARSET;
+        t.ntmTm.tmCharSet = SHIFTJIS_CHARSET;
+    }
+    f->ret = enum_thunk((LOGFONTW *)&e, (TEXTMETRICW *)&t, type, (LPARAM)&c);
+    return f->report ? 0 : f->ret;  /* 補上的項目只回報一筆 */
+}
+
+static void fam_extra(HDC dc, struct fam_ctx *f, const WCHAR *report, const WCHAR *face)
+{
+    LOGFONTW lf;
+    if (!f->ret) return;
+    ZeroMemory(&lf, sizeof lf);
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lstrcpynW(lf.lfFaceName, face, LF_FACESIZE);
+    f->report = report;
+    EnumFontFamiliesExW(dc, &lf, fam_thunk, (LPARAM)f, 0);
+    f->report = NULL;
+}
+
+static int WINAPI h_EnumFontFamiliesA(HDC dc, LPCSTR face, FONTENUMPROCA proc, LPARAM lp)
+{
+    struct fam_ctx f;
+    LOGFONTW lf;
+    const WCHAR *e;
+    if (!proc) return EnumFontFamiliesA(dc, face, proc, lp);
+    if (face && face[0]) {  /* 列某個家族的各樣式：同 EnumFontsA */
+        LOGFONTA a;
+        ZeroMemory(&a, sizeof a);
+        a.lfCharSet = DEFAULT_CHARSET;
+        lstrcpynA(a.lfFaceName, face, LF_FACESIZE);
+        return h_EnumFontFamiliesExA(dc, &a, proc, lp, 0);
+    }
+    ensure_fonts();
+    ZeroMemory(&f, sizeof f);
+    f.proc = proc; f.lp = lp; f.ret = 1;
+    ZeroMemory(&lf, sizeof lf);
+    lf.lfCharSet = SHIFTJIS_CHARSET;
+    EnumFontFamiliesExW(dc, &lf, fam_thunk, (LPARAM)&f, 0);
+    for (e = g_fontmap; e && *e && f.ret; e += lstrlenW(e) + 1) {  /* 在其餘字元集之前：替換字型要以 SHIFTJIS 回報 */
+        WCHAR key[LF_FACESIZE];
+        const WCHAR *eq = e;
+        while (*eq && *eq != L'=') eq++;
+        if (!*eq || !eq[1]) continue;
+        lstrcpynW(key, e, (int)(eq - e) + 1 < LF_FACESIZE ? (int)(eq - e) + 1 : LF_FACESIZE);
+        if (lstrcmpW(key, L"*") && lstrcmpW(key, L"?")) fam_extra(dc, &f, key, eq + 1);
+        fam_extra(dc, &f, eq + 1, eq + 1);
+    }
+    lf.lfCharSet = DEFAULT_CHARSET;
+    if (f.ret) EnumFontFamiliesExW(dc, &lf, fam_thunk, (LPARAM)&f, 0);
+    xfree(f.seen);
+    return f.ret;
+}
+
 /* ---------- 畫字 ---------- */
 
 static BOOL WINAPI h_TextOutA(HDC dc, int x, int y, LPCSTR s, int n)
@@ -981,6 +1074,53 @@ static DWORD WINAPI h_GetGlyphOutlineA(HDC dc, UINT ch, UINT fmt, LPGLYPHMETRICS
 static FARPROC WINAPI h_GetProcAddress(HMODULE m, LPCSTR name);
 
 #define H(dll, fn, hook) { dll, #fn, (void *)hook, NULL }
+/* 下拉選單（Majiro 設定畫面的字型清單）：字串照 codepage 轉成 W 版送，取回時再轉回，選單顯示與遊戲拿回的名稱都對 */
+static BOOL cb_strings(HWND h)
+{
+    WCHAR cls[16];
+    LONG st;
+    if (!GetClassNameW(h, cls, 16) || lstrcmpiW(cls, L"ComboBox")) return FALSE;
+    st = GetWindowLongW(h, GWL_STYLE);
+    return !(st & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) || (st & CBS_HASSTRINGS);  /* 否則 lParam 是項目資料 */
+}
+
+static LRESULT WINAPI h_SendMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    switch (m) {
+    case CB_ADDSTRING: case CB_INSERTSTRING: case CB_FINDSTRING: case CB_FINDSTRINGEXACT: case CB_SELECTSTRING:
+        if (lp && cb_strings(h)) {
+            WCHAR *w = ui_w((LPCSTR)lp, -1, NULL);
+            LRESULT r = w ? SendMessageW(h, m, wp, (LPARAM)w) : CB_ERR;
+            xfree(w);
+            return r;
+        }
+        break;
+    case CB_GETLBTEXT: case CB_GETLBTEXTLEN:
+        if (cb_strings(h)) {
+            LRESULT n = SendMessageW(h, CB_GETLBTEXTLEN, wp, 0), r;
+            WCHAR *w;
+            if (n == CB_ERR) return CB_ERR;
+            w = xalloc((n + 1) * sizeof(WCHAR));
+            if (!w) return CB_ERR;
+            SendMessageW(h, CB_GETLBTEXT, wp, (LPARAM)w);
+            w[n] = 0;
+            /* 遊戲的緩衝區依 A 版長度配置；轉換後的長度就是 A 版長度 */
+            r = WideCharToMultiByte(g_cp, 0, w, -1, m == CB_GETLBTEXT ? (LPSTR)lp : NULL,
+                                    m == CB_GETLBTEXT && lp ? (int)(n * 2 + 1) : 0, NULL, NULL);
+            xfree(w);
+            return r ? r - 1 : (m == CB_GETLBTEXT ? CB_ERR : 0);
+        }
+        break;
+    }
+    return SendMessageA(h, m, wp, lp);
+}
+
+static LRESULT WINAPI h_SendDlgItemMessageA(HWND d, int id, UINT m, WPARAM wp, LPARAM lp)
+{
+    HWND h = GetDlgItem(d, id);
+    return h ? h_SendMessageA(h, m, wp, lp) : 0;
+}
+
 static struct hook {
     const char *dll, *name;
     void *hook;
@@ -1034,6 +1174,9 @@ static struct hook {
     H("gdi32.dll", RemoveFontResourceA, h_RemoveFontResourceA),
     H("gdi32.dll", EnumFontFamiliesExA, h_EnumFontFamiliesExA),
     H("gdi32.dll", EnumFontsA, h_EnumFontsA),
+    H("gdi32.dll", EnumFontFamiliesA, h_EnumFontFamiliesA),
+    H("user32.dll", SendMessageA, h_SendMessageA),
+    H("user32.dll", SendDlgItemMessageA, h_SendDlgItemMessageA),
     H("gdi32.dll", TextOutA, h_TextOutA),
     H("gdi32.dll", TextOutW, h_TextOutW),
     H("gdi32.dll", ExtTextOutA, h_ExtTextOutA),

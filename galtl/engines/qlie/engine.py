@@ -229,7 +229,7 @@ class QlieEngine(Engine):
         "locale": {"path_codepage": "0",
                    "skip": "GetACP,GetOEMCP,GetCPInfo,IsDBCSLeadByte,MultiByteToWideChar,WideCharToMultiByte,"
                            "GetSystemDefaultLangID,GetUserDefaultLangID,GetSystemDefaultLCID,GetUserDefaultLCID,"
-                           "GetThreadLocale,GetLocaleInfoA,CharNextA"},
+                           "GetThreadLocale,GetLocaleInfoA,CharNextA,EnumFontFamiliesA,SendMessageA,SendDlgItemMessageA"},
         "save": {"dirs": "SaveData"},
     }
 
