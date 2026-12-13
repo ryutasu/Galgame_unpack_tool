@@ -1156,7 +1156,8 @@ def test_ui_language_download_window(qtbot, tmp_path):
         assert heads == ["文件", "大小", "进度", "速度", "剩余时间", "状态"]
         assert w.table.item(0, 1).text() == "大小未知" and w.table.item(0, 5).text() == "等待中"
         w.resume()
-        qtbot.waitUntil(lambda: not w.running())
+        # 執行緒結束後 state 訊號還在佇列裡，等畫面上的狀態而不是等執行緒
+        qtbot.waitUntil(lambda: not w.running() and w.table.item(0, 5).text().startswith("失败"))
         assert w.table.item(0, 5).text() == "失败：連線中斷"  # 錯誤原因是資料，不轉
         assert w.retry_btn.text() == "重试" and w.windowTitle() == "下载自动翻译模型"
         assert w.status_text() == "模型下載失敗"  # 內部狀態仍是原文；顯示時才轉
