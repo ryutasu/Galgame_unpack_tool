@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from .manual import show_help
 from .i18n import tr  # 表格儲存格不經過元件 setter，簡體介面要自己轉
 
 
@@ -104,6 +105,7 @@ class MtSettingsDialog(QDialog):
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
+        box.addButton("說明", QDialogButtonBox.HelpRole).clicked.connect(lambda: show_help(self, "mt"))
         lay = QVBoxLayout(self)
         lay.addWidget(self.info)
         lay.addLayout(form)
@@ -228,6 +230,7 @@ class GlossaryDialog(QDialog):
         box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
+        box.addButton("說明", QDialogButtonBox.HelpRole).clicked.connect(lambda: show_help(self, "mt"))
         lay = QVBoxLayout(self)
         lay.addLayout(bar)
         lay.addWidget(self.tabs)
@@ -335,6 +338,7 @@ class TranslateDialog(QDialog):
         box.button(QDialogButtonBox.Ok).setText("開始翻譯")
         box.accepted.connect(self.accept)
         box.rejected.connect(self.reject)
+        box.addButton("說明", QDialogButtonBox.HelpRole).clicked.connect(lambda: show_help(self, "mt"))
         lay.addWidget(box)
 
     def scope(self) -> int:

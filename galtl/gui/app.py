@@ -27,7 +27,7 @@ from PySide6.QtCore import (
     QAbstractTableModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSettings, QSize, Qt, QThread, QTimer, QUrl,
     Signal,
 )
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QFontDatabase, QFontMetrics, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QHeaderView, QInputDialog,
     QApplication, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -50,6 +50,7 @@ from . import i18n
 from . import mt as mtui
 from . import theme
 from .diagnose import show_report
+from .manual import show_help
 from .preview import PreviewPanel
 
 STATUS_TEXT = {"untranslated": "未翻譯", "translated": "已翻譯", "reviewed": "已校對", "stale": "原文已變", "machine": "機翻待校"}
@@ -125,9 +126,9 @@ def project_root_problem(root: Path, game: Path) -> str | None:
     return None
 
 
-def build(p: Project, step=_quiet) -> tuple[Path, list[str]]:
-    """inject + repack + verify，回傳 (成品資料夾, 校驗問題)。"""
-    eng = engine.get(p.engine)(p.options, progress=step)
+def build(p: Project, step=_quiet, extra: dict | None = None) -> tuple[Path, list[str]]:
+    """inject + repack + verify，回傳 (成品資料夾, 校驗問題)。extra = 這次打包額外的引擎選項（不寫進專案）。"""
+    eng = engine.get(p.engine)({**p.options, **(extra or {})}, progress=step)
     work, out = p.root / "work", p.root / "out"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
@@ -158,36 +159,80 @@ def make_borrow_font(cmap_path: Path, font_dir: Path, family: str, src, index: i
     return dest, missing
 
 
-def build_lang(p: Project, lang: str, step=_quiet, idiom: bool = True) -> Path:
+def build_lang(p: Project, lang: str, step=_quiet, idiom: bool = True, extra: dict | None = None) -> Path:
     """輸出另一種中文：譯文用 OpenCC 轉成 lang（專案裡的譯文不動），以該語言的 options 各自 inject、repack。
 
     成品在 <專案>/lang/<lang>/out，字型在 lang/<lang>/font；lang 與譯文語言相同時就是一般打包（out/）。回傳成品資料夾。
-    用了借字表時依這個語言的借字表、用內建該語言字形重新產生同名借字字型；沒用借字表時沿用專案 font/ 的字型。
+    沒用借字表時沿用專案 font/ 的字型；用了借字表時由 borrow_font 依這個語言的借字表重新產生。
     """
     src = p.options.get(LANG_KEY, zhconv.HANT)
     if lang == src:
-        return build(p, step)[0]
+        return build(p, step, extra)[0]
     root = p.root / "lang" / lang
     out, font = root / "out", root / "font"
     shutil.rmtree(root, ignore_errors=True)
     out.mkdir(parents=True)
-    opts = {**p.options, LANG_KEY: lang}
+    opts = {**p.options, **(extra or {}), LANG_KEY: lang}
     entries = [replace(e, target=zhconv.convert(e.target, src, lang, idiom)) for e in p.entries]
     eng = engine.get(p.engine)(opts, progress=step)
     step(f"轉成{LANGS.get(lang, lang)}並寫回譯文中…", None)
     eng.inject(p.root / "work", entries)  # inject 每次從原檔重算，之後一般打包會再寫回專案語言
     step(f"重新打包{LANGS.get(lang, lang)}中…", None)
     eng.repack(p.root / "work", out)
-    family = opts.get(FONT_KEY, "")
-    from galtl.tools import fontgen
-    base = fontgen.bundled_font(lang)
-    if (out / CHARMAP_FILE).is_file() and family and base:
-        step("產生借字字型中…", None)
-        make_borrow_font(out / CHARMAP_FILE, font, family, base[0], base[1], bundled=True)
-    elif (p.root / "font").is_dir():
+    if not (out / CHARMAP_FILE).is_file() and (p.root / "font").is_dir():
         # shortcut: 自備字型直接沿用（可能缺另一種中文的字形），有人回報再改成另選字型
         shutil.copytree(p.root / "font", font)
     return out
+
+
+DEFAULT_FONT_FAMILY = "GalTL Gothic"  # 借字字型的預設名：只用英數，非日文 Windows 才對得到字型名
+FONT_INSTALL = "\n".join([  # 隨借字字型附給玩家的安裝說明
+    "漢化字型安裝說明", "",
+    "這個漢化版要用專用字型「{family}」才能正確顯示中文，請在第一次開遊戲前安裝：", "",
+    "1. 對「{file}」按右鍵選「安裝」（或雙擊開啟後按「安裝」），不需要系統管理員權限。",
+    "   想讓這台電腦所有帳號都能用，選「為所有使用者安裝」。",
+    "2. 安裝後再開遊戲；遊戲已開著的話請關掉重開。", "",
+    "不想用時，到「設定 → 個人化 → 字型」找到「{family}」解除安裝即可。",
+    "字型授權見同資料夾的 OFL.txt（若有附）。", ""])
+
+
+def borrow_font(p: Project, out: Path, lang: str, step=_quiet, base=None):
+    """成品用了借字表（遊戲原本的字型顯示不了的字借用別的碼位）就產生借字字型到成品旁的 font/。
+
+    base = (字型檔, 索引)；None 用內建該語言字形的思源黑體。回傳 (字型檔, 缺字)，不需要時回傳 None。
+    沒有底字型可用時丟 ValueError（原因與下一步）。
+    """
+    from galtl.tools import fontgen
+    cmap = out / CHARMAP_FILE
+    if not cmap.is_file():
+        return None
+    bundled = base is None
+    base = base or fontgen.bundled_font(lang)
+    if not base:
+        raise ValueError("這份譯文需要借字字型，但這個版本沒有內建底字型。\n"
+                         "請在輸出精靈的「字型」步驟展開「進階」，選一個中文字型檔當底。")
+    family = p.options.get(FONT_KEY) or DEFAULT_FONT_FAMILY
+    step("產生借字字型中…", None)
+    dest, missing = make_borrow_font(cmap, out.parent / "font", family, base[0], base[1], bundled)
+    (dest.parent / "安裝說明.txt").write_text(FONT_INSTALL.format(file=dest.name, family=family), encoding="utf-8-sig")
+    return dest, missing
+
+
+def export_patch(out: Path, dest: Path, extras=(), step=_quiet) -> int:
+    """只輸出補丁：成品檔與借字字型（放「漢化字型/」）複製到 dest，不複製整個遊戲。回傳位元組數。"""
+    jobs = {r.as_posix(): out / r for r in game_outputs(out, extras)}
+    font = out.parent / "font"
+    if font.is_dir():
+        jobs.update({f"{FONT_DIR}/{r.as_posix()}": font / r for r in _files(font)})
+    total = sum(f.stat().st_size for f in jobs.values()) or 1
+    done = 0
+    for rel, src in sorted(jobs.items()):
+        dst = Path(dest) / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        done += src.stat().st_size
+        step(f"複製中：{rel}", done / total)
+    return done
 
 
 # ---- Entry.meta 立繪：字串，或 {"name", "x", "y"}（遊戲解析度像素，圖的左上角） ----
@@ -213,11 +258,6 @@ def preset_matches(label: str, data: dict, game: Path) -> bool:
 
 
 FONT_DIR = "漢化字型"
-COMPAT_MULTI = "免轉區・繁簡雙語（不需 Locale Emulator；一次輸出 _CHT 與 _CHS 兩個啟動檔）"
-COMPAT_SINGLE = "免轉區・單一語言（不需 Locale Emulator；雙擊原版執行檔就是這個語言）"
-COMPAT_OFF = "一般（和以前一樣，要用 Locale Emulator 執行）"
-COMPAT_HELP = "輸出方式：\n免轉區版會在遊戲資料夾放入相容元件與字型，原版檔案不覆蓋、可直接在中文 Windows 執行。"
-
 
 def _files(root: Path, skip=()) -> list[Path]:
     return sorted(p.relative_to(root) for p in root.rglob("*")
@@ -237,6 +277,15 @@ def game_outputs(out: Path, extras=()) -> list[Path]:
 
 CHARMAP_FILE = "galtl_charmap.json"  # 引擎打包時寫進 out/ 的借字表（原字 -> 借字），有它才需要借字字型
 EXCLUDE_KEY = "export_exclude"  # project.options：輸出完整遊戲時略過的路徑樣式，如 ["savedata/*", "*.sav"]
+
+
+FAIL_HINT = ("請確認遊戲資料夾與專案資料夾都還在、磁碟有足夠空間，再試一次。\n"
+             "還是不行的話，按 Ctrl+C 複製這個視窗的內容交給開發者。")
+
+
+def fail_text(what: str, reason: str, hint: str = FAIL_HINT) -> str:
+    """錯誤訊息一律寫成：什麼沒完成、原因、下一步。"""
+    return f"{what}沒有完成。\n\n原因：{reason}\n\n下一步：{hint}"
 
 
 class Cancelled(Exception):
@@ -448,9 +497,15 @@ class EmptyState(QWidget):
         self.setObjectName("page")
         col = QVBoxLayout()
         col.setSpacing(12)
-        col.addWidget(QLabel("開始一個漢化專案", objectName="h1"))
-        hint = QLabel("選擇遊戲資料夾，工具會辨識引擎、解包並抽出所有台詞，建立一個專案資料夾。\n"
-                      "已經有專案的話，直接開啟那個資料夾就能接著翻。", objectName="muted")
+        col.addWidget(QLabel("歡迎使用 YumeTrans", objectName="h1"))
+        for n, (title, text) in enumerate((
+                ("開啟遊戲", "選遊戲資料夾，工具會自動辨識引擎、抽出所有台詞，建立專案資料夾。"),
+                ("翻譯", "在對照表逐句翻譯，右邊即時預覽遊戲畫面；也可以先用自動翻譯再校對。"),
+                ("輸出完整遊戲", "按右上角的按鈕，照步驟做出可以直接玩的中文版，原遊戲不會被修改。")), 1):
+            step = QLabel(f"<b>{n}. {title}</b>　{text}")
+            step.setWordWrap(True)
+            col.addWidget(step)
+        hint = QLabel("已經有專案的話，按「開啟專案」選那個資料夾就能接著翻。", objectName="muted")
         hint.setWordWrap(True)
         col.addWidget(hint)
         row = QHBoxLayout()
@@ -458,20 +513,29 @@ class EmptyState(QWidget):
         proj = QPushButton(theme.icon("project"), "開啟專案")
         game.clicked.connect(open_game)
         proj.clicked.connect(open_project)
+        manual = QPushButton("使用說明")
+        manual.clicked.connect(lambda: show_help(self, "start"))
         row.addWidget(game)
         row.addWidget(proj)
         row.addStretch()
+        row.addWidget(manual)
         col.addSpacing(8)
         col.addLayout(row)
         names = "、".join(c.title or c.name for c in engine.engines().values() if not c.name.startswith("test"))
         col.addSpacing(16)
-        col.addWidget(QLabel(f"可辨識的引擎：{names or '（尚無）'}", objectName="muted"))
+        engines = QLabel(f"可辨識的引擎：{names or '（尚無）'}", objectName="muted")
+        engines.setWordWrap(True)
+        col.addWidget(engines)
         box = QWidget()
         box.setLayout(col)
-        box.setMaximumWidth(560)
+        box.setFixedWidth(620)
+        mid = QHBoxLayout()  # 不用對齊旗標：換行的標籤才會依寬度算出高度
+        mid.addStretch()
+        mid.addWidget(box)
+        mid.addStretch()
         outer = QVBoxLayout(self)
         outer.addStretch(2)
-        outer.addWidget(box, 0, Qt.AlignHCenter)
+        outer.addLayout(mid)
         outer.addStretch(3)
 
 
@@ -561,9 +625,6 @@ class Task(QThread):
 
 LANG_KEY = "target_lang"  # 存在 project.options，引擎與檢查工具都讀這個鍵
 FONT_KEY = "font_name"    # 遊戲用字型名稱；支援的引擎打包時會改遊戲的字型設定，不支援就忽略
-FONT_HELP = ("支援的引擎打包時會把遊戲字型設定換成這個名字，不支援的引擎忽略。\n"
-             "用借字表的引擎（QLIE 等）：填「產生借字字型」時取的名字。\n"
-             "KiriKiri：填玩家電腦已安裝的中文字型名（例如 Microsoft JhengHei），不是借字字型。")
 LANGS = {"zh-Hant": "繁體中文", "zh-Hans": "簡體中文"}
 
 
@@ -571,17 +632,16 @@ FONT_SAMPLE = {"zh-Hant": "永和國語漢字，你好！", "zh-Hans": "永和�
 OWN_FONT = "選擇自己的字型檔…"
 
 
-class FontDialog(QDialog):
+class FontPicker(QWidget):
     """免轉區輸出的字型：每個語言一個下拉清單（每項用該字型畫預覽），可改用自己的字型檔。
 
     chosen() = {語言: (GDI 家族名, 字型檔或 None, 要放進成品的檔案)}。project_font 是專案的「遊戲用字型名稱」，有填就是預設。
     """
 
-    def __init__(self, parent, langs, project_font: str = ""):
+    def __init__(self, langs, project_font: str = "", parent=None):
         super().__init__(parent)
-        self.setWindowTitle("輸出字型")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("選擇遊戲裡顯示中文用的字型（字型會放進成品、私有載入，玩家不必安裝）："))
+        lay.setContentsMargins(0, 0, 0, 0)
         self.boxes = {}
         for lang in langs:
             box = QComboBox()
@@ -595,11 +655,9 @@ class FontDialog(QDialog):
             lay.addWidget(QLabel(LANGS.get(lang, lang)))
             lay.addWidget(box)
             self.boxes[lang] = box
-        lay.addWidget(QLabel("自己的字型檔：授權由你自行確認（要允許隨遊戲散佈）。"))
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
+        note = QLabel("用自己的字型檔時，請確認它的授權允許隨遊戲散佈。", objectName="muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
 
     @staticmethod
     def _add(box, lang, label, family, path, files, index=None):
@@ -631,52 +689,93 @@ class FontDialog(QDialog):
         return {lang: box.currentData() for lang, box in self.boxes.items()}
 
 
-class OptionsDialog(QDialog):
-    """值以 JSON 輸入（數字、true、清單、{"简": "簡"} 都行）；不是合法 JSON 就當字串。"""
+def font_gaps(texts: list[str], chosen: dict, src: str, idiom: bool) -> list[str]:
+    """用字型檔檢查每個語言（另一種中文先轉換）的譯文有沒有缺字；回傳每個缺字語言一行說明。"""
+    gaps = []
+    for lang, (family, path, _files) in chosen.items():
+        if path is None:  # 只有名稱（系統字型）：查不了
+            continue
+        lines = texts if lang == src else [zhconv.convert(t, src, lang, idiom) for t in texts]
+        try:
+            miss = compat_tool.missing_chars(path, lines)
+        except Exception:  # shortcut: 字型檔讀不了就不檢查，元件載入時照樣會試；有人回報再改成擋下
+            continue
+        if miss:
+            top = sorted(miss.items(), key=lambda kv: -kv[1])
+            gaps.append(f"{LANGS.get(lang, lang)}（{family}）缺 {len(miss)} 個字："
+                        + "、".join(f"{c}（{n} 句）" for c, n in top[:20]) + ("…" if len(top) > 20 else ""))
+    return gaps
 
-    def __init__(self, options: dict, parent=None):
+
+class OptionsDialog(QDialog):
+    """專案設定：譯文語言、遊戲設定檔；引擎選項的鍵值表收在「進階」（值以 JSON 輸入，不是合法 JSON 就當字串）。"""
+
+    KEEP = "（不變更）"
+
+    def __init__(self, options: dict, parent=None, presets: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("專案設定")
-        self.resize(600, 420)
+        self.resize(600, 260)
+        self.presets = presets or {}
         self.lang = QComboBox()
         for code, label in LANGS.items():
             self.lang.addItem(label, code)
         self.lang.setCurrentIndex(max(self.lang.findData(options.get(LANG_KEY, "zh-Hant")), 0))
-        lang_row = QHBoxLayout()
-        lang_row.addWidget(QLabel("譯文目標語言"))
-        lang_row.addWidget(self.lang)
-        lang_row.addSpacing(16)
-        lang_row.addWidget(QLabel("遊戲用字型名稱"))
-        self.font_name = QLineEdit(options.get(FONT_KEY, ""), placeholderText="不改遊戲字型", toolTip=FONT_HELP)
-        lang_row.addWidget(self.font_name, 1)
+        form = QVBoxLayout()
+        form.addWidget(QLabel("譯文語言"))
+        form.addWidget(self.lang)
+        hint = QLabel("你的譯文是繁體還是簡體。輸出時另一種中文可以自動轉換。", objectName="muted")
+        hint.setWordWrap(True)
+        form.addWidget(hint)
+        self.preset = QComboBox()
+        if self.presets:
+            self.preset.addItems([self.KEEP, *self.presets])
+            form.addSpacing(8)
+            form.addWidget(QLabel("遊戲設定檔"))
+            form.addWidget(self.preset)
+            note = QLabel("工具內附這些作品的設定，讓預覽能顯示背景、立繪與語音。選了之後請按「檔案 → 重新解包」。",
+                          objectName="muted")
+            note.setWordWrap(True)
+            form.addWidget(note)
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["鍵", "值（JSON）"])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         for k, v in options.items():
-            if k not in (LANG_KEY, FONT_KEY):
+            if k != LANG_KEY:
                 self.add_row(k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False))
         add, rm = QPushButton("新增"), QPushButton("刪除選取")
         add.clicked.connect(lambda: self.add_row("", ""))
         rm.clicked.connect(lambda: [self.table.removeRow(r) for r in
                                     sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)])
+        adv = QWidget()
+        adv_lay = QVBoxLayout(adv)
+        adv_lay.setContentsMargins(0, 0, 0, 0)
+        note = QLabel("引擎選項：給熟悉引擎的人調整，一般不用改。可用的鍵見該引擎的 README，改完通常要重新解包。",
+                      objectName="muted")
+        note.setWordWrap(True)
+        adv_lay.addWidget(note)
+        adv_lay.addWidget(self.table)
+        row = QHBoxLayout()
+        row.addWidget(add)
+        row.addWidget(rm)
+        row.addStretch()
+        adv_lay.addLayout(row)
+        adv.hide()
+        self.adv_btn = QPushButton("進階 ▸", flat=True, checkable=True)
+        self.adv_btn.toggled.connect(lambda on: (adv.setVisible(on), self.adv_btn.setText("進階 ▾" if on else "進階 ▸"),
+                                                 self.resize(self.width(), 480 if on else 260)))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("套用")
         bb.button(QDialogButtonBox.Cancel).setText("取消")
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
-        row = QHBoxLayout()
-        row.addWidget(add)
-        row.addWidget(rm)
-        row.addStretch()
-        row.addWidget(bb)
         lay = QVBoxLayout(self)
-        lay.addLayout(lang_row)
-        lay.addSpacing(8)
-        lay.addWidget(QLabel("引擎選項", objectName="h2"))
-        lay.addWidget(QLabel("各引擎可用的鍵見該引擎 README。改完通常要「重新解包」才生效。", objectName="muted"))
-        lay.addWidget(self.table)
-        lay.addLayout(row)
+        lay.addLayout(form)
+        lay.addWidget(self.adv_btn, 0, Qt.AlignLeft)
+        lay.addWidget(adv, 1)
+        lay.addStretch()
+        lay.addWidget(bb)
 
     def add_row(self, key, value):
         r = self.table.rowCount()
@@ -686,8 +785,6 @@ class OptionsDialog(QDialog):
 
     def options(self) -> dict:
         out = {LANG_KEY: self.lang.currentData()}
-        if self.font_name.text().strip():
-            out[FONT_KEY] = self.font_name.text().strip()
         for r in range(self.table.rowCount()):
             key = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
             raw = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
@@ -696,6 +793,8 @@ class OptionsDialog(QDialog):
                     out[key] = json.loads(raw)
                 except ValueError:
                     out[key] = raw
+        if self.preset.currentText() in self.presets:
+            out.update(self.presets[self.preset.currentText()])
         return out
 
 
@@ -860,7 +959,6 @@ class MainWindow(QMainWindow):
         self.model.modelReset.connect(self.refit)
         for w in (self.table.viewport(), self.editor.source, self.editor.target):
             w.installEventFilter(self)  # Ctrl+滾輪調字級
-        self.name_asked = False
         self.position: dict[int, int] = {}
         self.settings = QSettings("galtl", "gui")
         self.ui_scale = float(os.environ.get("QT_SCALE_FACTOR", 1))  # 這次啟動實際生效的介面縮放
@@ -914,29 +1012,26 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         file_menu.addSeparator()
         self.save_act = act("儲存", "save", self.save, QKeySequence.Save)
-        act("另存備份", "backup", self.save_backup, tip="把目前的專案文字另存一份到你選的資料夾")
+        act("另存備份", "backup", self.save_backup, toolbar=False, tip="把目前的專案文字另存一份到你選的資料夾")
         self.autosave_act = QAction("自動儲存", self, checkable=True, checked=True)
         file_menu.addAction(self.autosave_act)
         tb.addSeparator()
         file_menu.addSeparator()
-        act("匯入 CSV", "import", self.import_csv, tip="依 id 匯入譯文表（UTF-8 CSV）")
-        act("匯出 CSV", "export", self.export_csv, tip="匯出譯文表，Excel 可直接開啟")
+        act("匯入 CSV", "import", self.import_csv, toolbar=False, tip="依 id 匯入譯文表（UTF-8 CSV）")
+        act("匯出 CSV", "export", self.export_csv, toolbar=False, tip="匯出譯文表，Excel 可直接開啟")
         collab_menu = self.menuBar().addMenu("協作")
         act("合併譯文", "merge", self.open_merge, menu=collab_menu,
             tip="把組員的專案、譯文包或漢化版遊戲合併進本專案")
         act("匯出譯文包…", "export", lambda: self.export_translations(), menu=collab_menu, toolbar=False,
             tip="把你的譯文匯出成 .galtr 交給統整者")
-        act("產生借字字型…", "pack", lambda: self.make_font(), toolbar=False,
-            tip="打包用了借字表時，產生讓遊戲顯示中文的字型")
         act("設定我的名稱…", "options", self.ask_user_name, menu=collab_menu, toolbar=False, needs_project=False)
+        file_menu.addSeparator()
+        act("專案設定", "options", self.edit_options, toolbar=False, tip="譯文語言與遊戲設定檔")
+        act("重新解包", "refresh", self.reextract, toolbar=False, tip="遊戲更新或換版本時用：重新解包與抽取，保留已翻的譯文")
         tb.addSeparator()
         file_menu.addSeparator()
-        act("專案設定", "options", self.edit_options, tip="目標語言與引擎選項")
-        act("重新解包", "refresh", self.reextract, tip="重新解包與抽取，保留已翻的譯文")
-        tb.addSeparator()
-        file_menu.addSeparator()
-        export_act = act("輸出完整遊戲", "apply", lambda: self.export_game(), toolbar=False,  # 放工具列最右側
-                         tip="另選資料夾輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
+        self.export_act = export_act = act("輸出完整遊戲", "apply", lambda: self.export_game(), toolbar=False,  # 放工具列最右側
+                         tip="照步驟輸出可直接執行的漢化版遊戲（原遊戲資料夾不動）")
         file_menu.addSeparator()
         quit_act = file_menu.addAction("結束", self.close)
         quit_act.setShortcut("Ctrl+Q")
@@ -947,7 +1042,7 @@ class MainWindow(QMainWindow):
         act("確認譯文", "review", lambda: self.confirm_targets(), "Ctrl+Shift+R", menu=tr_menu, toolbar=False,
             tip="把選取句子的機翻標為已翻譯，譯者改成你")
         act("術語與人名表…", "options", self.edit_glossary, menu=tr_menu, toolbar=False)
-        act("自動翻譯設定", "options", self.mt_settings, menu=tr_menu, needs_project=False,
+        act("自動翻譯設定", "options", self.mt_settings, menu=tr_menu, needs_project=False, toolbar=False,
             tip="下載本機模型、啟動服務、外部服務位址與繁簡轉換")
         act("複製原文", "copy", self.copy_source, QKeySequence.Copy, menu=edit_menu, toolbar=False)
         act("標為已校對", "review", lambda: self.model.set_status(self.selected_rows(), "reviewed"),
@@ -988,18 +1083,15 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         view.addAction(self.preview.pop_act)
         view.addAction(self.preview.fit_act)
+        help_menu = self.menuBar().addMenu("說明")
+        help_menu.addAction("使用說明", lambda: show_help(self, "start"), "F1")
 
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
-        self.pack_act = QAction(theme.icon("pack", theme.INK), "打包輸出", self, enabled=False,
-                                toolTip="寫回譯文、重新打包並做往返校驗")
-        self.pack_act.triggered.connect(self.pack)
-        tb.addAction(self.pack_act)
-        tb.widgetForAction(self.pack_act).setObjectName("primary")
-        self.project_actions.append(self.pack_act)
-        tb.addSeparator()
+        export_act.setIcon(theme.icon("apply", theme.INK))
         tb.addAction(export_act)
+        tb.widgetForAction(export_act).setObjectName("primary")
 
     # ---- 開專案 ----
     def ask_game(self):
@@ -1009,20 +1101,26 @@ class MainWindow(QMainWindow):
         hits = engine.detect(Path(game))
         if not hits or hits[0][0] < 0.5:  # 沒見過的遊戲：先實際試跑，不行才給診斷
             return self.auto_project(Path(game))
-        labels = [f"{c.title or c.name}（信心 {s:.0%}）" for s, c in hits]
-        label, ok = QInputDialog.getItem(self, "選擇引擎", "偵測到的引擎：", labels, 0, False)
-        if not ok:
-            return
-        cls = hits[labels.index(label)][1]
+        cls = hits[0][1]
+        if len(hits) > 1 and hits[1][0] > hits[0][0] - 0.3:  # 兩個引擎都像：才請使用者選
+            labels = [c.title or c.name for _s, c in hits]
+            label, ok = QInputDialog.getItem(
+                self, "選擇引擎", "這個遊戲可能是下面幾種引擎之一（排第一的最有可能）。不確定就用第一個：",
+                labels, 0, False)
+            if not ok:
+                return
+            cls = hits[labels.index(label)][1]
         options = None
         presets = cls.presets()
-        if presets:
-            none = "不使用（之後可在專案設定填）"
+        guess = next((name for name, data in presets.items() if preset_matches(name, data, Path(game))), None)
+        if guess:  # 資料夾名對得上內附的作品設定：直接用，不必問
+            options = dict(presets[guess])
+        elif presets:
+            none = "都不是（之後可以在「專案設定」選）"
             names = [none, *presets]
-            guess = next((i + 1 for i, (label, data) in enumerate(presets.items())
-                          if preset_matches(label, data, Path(game))), 0)
             pick, ok = QInputDialog.getItem(
-                self, "遊戲設定檔", "引擎內附這些作品的設定（預覽背景、語音等需要它）：", names, guess, False)
+                self, "遊戲設定檔", "工具內附下面這些作品的設定，可以讓預覽顯示背景、立繪與語音。\n"
+                "是其中一部就選它；都不是就選第一項，照樣可以翻譯。", names, 0, False)
             if not ok:
                 return
             options = None if pick == none else dict(presets[pick])
@@ -1096,13 +1194,13 @@ class MainWindow(QMainWindow):
         # 每個進度框都能關：可安全中斷的給「取消」；不能中斷的（寫到一半會留下不完整的檔案）說明原因，
         # 關掉視窗只是隱藏，工作照常在背景完成，進度改顯示在狀態列
         note = "" if cancel_text else "\n\n這個步驟不能中途停止（停在一半會留下不完整的檔案）。\n可以先關掉這個視窗，完成後會通知你。"
-        dlg = QProgressDialog(title + note, cancel_text or "隱藏視窗", 0, 0, self)
+        dlg = QProgressDialog(i18n.tr(title) + i18n.tr(note), cancel_text or "隱藏視窗", 0, 0, self)
         dlg.setWindowTitle(title)
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
 
         def progress(stage, fraction):
-            dlg.setLabelText(stage + note)
+            dlg.setLabelText(i18n.tr(stage) + i18n.tr(note))
             if not dlg.isVisible():
                 self.statusBar().showMessage(f"{title}：{stage}" + (f" {fraction:.0%}" if fraction is not None else ""))
             if fraction is None:
@@ -1118,7 +1216,7 @@ class MainWindow(QMainWindow):
         task.finished.connect(lambda: [a.setEnabled(self.project is not None) for a in self.project_actions])
         task.progress.connect(progress)
         task.done.connect(on_done)
-        task.failed.connect(lambda msg: msg and QMessageBox.critical(self, f"{title}失敗", msg))
+        task.failed.connect(lambda msg: msg and QMessageBox.critical(self, f"{title}沒有完成", fail_text(title, msg)))
         if cancel_text:
             dlg.canceled.connect(lambda: setattr(task, "cancelled", True))
             task.failed.connect(lambda msg: msg or (on_cancel and on_cancel()))
@@ -1176,7 +1274,9 @@ class MainWindow(QMainWindow):
             p = Project.load(Path(root))
             engine.get(p.engine)
         except Exception as err:
-            QMessageBox.critical(self, "開啟失敗", f"{type(err).__name__}: {err}")
+            QMessageBox.critical(self, "開啟專案失敗", fail_text(
+                "開啟專案", f"{type(err).__name__}: {err}",
+                "請確認選的是建立專案時的那個資料夾（裡面有 project.json）。遊戲要開新專案的話，請改按「開啟遊戲」。"))
             return
         self.set_project(p)
 
@@ -1201,12 +1301,13 @@ class MainWindow(QMainWindow):
         if self.model.rowCount():
             self.table.selectRow(0)
         self.statusBar().showMessage(f"專案：{p.root}　共 {len(p.entries)} 句")
-        if not settings.user_name() and not self.name_asked:
-            self.name_asked = True
-            QTimer.singleShot(0, self.ask_user_name)  # 譯文會記下譯者，第一次開專案先問名字
+        qs = QSettings("galtl", "gui")
+        if not settings.user_name() and not qs.value("name_asked", False, bool):
+            qs.setValue("name_asked", True)  # 只在第一次開專案時問一次；之後在「協作 → 設定我的名稱」改
+            QTimer.singleShot(0, self.ask_user_name)
 
     def edit_options(self):
-        dlg = OptionsDialog(self.project.options, self)
+        dlg = OptionsDialog(self.project.options, self, engine.get(self.project.engine).presets())
         if dlg.exec() == QDialog.Accepted:
             self.project.options = dlg.options()
             self.engine = engine.get(self.project.engine)(self.project.options)
@@ -1353,7 +1454,8 @@ class MainWindow(QMainWindow):
     # ---- 協作 ----
     def ask_user_name(self) -> bool:
         name, ok = QInputDialog.getText(
-            self, "你的名稱", "譯文會記下譯者，方便組員合併。\n請輸入你在組裡的名稱（只存在這台電腦）：",
+            self, "你的名稱", "每句譯文會記下是誰翻的，多人合併時用得到。\n請輸入你在組裡的名稱（只存在這台電腦）。\n"
+            "一個人翻的話可以直接按取消，之後在「協作 → 設定我的名稱」也能改。",
             text=settings.user_name())
         if ok and name.strip():
             settings.set_user_name(name)
@@ -1478,7 +1580,8 @@ class MainWindow(QMainWindow):
                                            dlg.redo.isChecked(), self)
         w.result.connect(self.on_mt_result)
         w.progress.connect(lambda done, total: self.show_mt_state(f"　翻譯中 {done}/{total}"))
-        w.failed.connect(lambda msg: QMessageBox.critical(self, "自動翻譯失敗", msg))
+        w.failed.connect(lambda msg: QMessageBox.critical(self, "自動翻譯沒有完成", fail_text(
+            "自動翻譯", msg, "已翻好的句子都保留著。請到「翻譯 → 自動翻譯設定」確認服務在執行（或外部服務的網址、金鑰正確），再按一次自動翻譯，會接著翻剩下的。")))
         w.finished.connect(self.on_mt_finished)
         self.mt_bar.stop.show()
         self.show_mt_state(f"　翻譯中 0/{len(todo)}")
@@ -1747,7 +1850,9 @@ class MainWindow(QMainWindow):
             try:
                 self.project.save()
             except OSError as err:
-                QMessageBox.critical(self, "儲存失敗", f"{err}\n譯文還在視窗裡，請換個位置另存備份。")
+                QMessageBox.critical(self, "儲存失敗", fail_text(
+                "儲存", str(err), "譯文還在視窗裡，沒有遺失。請確認專案資料夾所在的磁碟還在、有空間，"
+                "或按「檔案 → 另存備份」存到別的位置。"))
                 return False
             self.setWindowModified(False)
             self.statusBar().showMessage(f"已儲存 {time.strftime('%H:%M:%S')}", 4000)
@@ -1794,7 +1899,8 @@ class MainWindow(QMainWindow):
         try:
             unknown = self.project.import_csv(Path(path))
         except (OSError, ValueError) as err:
-            QMessageBox.critical(self, "匯入失敗", str(err))
+            QMessageBox.critical(self, "匯入 CSV 失敗", fail_text(
+                "匯入 CSV", str(err), "請用本工具「匯出 CSV」產生的表格（UTF-8，第一欄是 id），在 Excel 改完另存成 CSV UTF-8。"))
             return
         self.model.set_entries(self.project.entries)
         self.apply_filter()
@@ -1807,291 +1913,97 @@ class MainWindow(QMainWindow):
                                 f"{len(unknown)} 列的 id 在專案裡找不到，已略過：\n" + "\n".join(unknown[:30]))
         self.statusBar().showMessage(msg, 5000)
 
-    # ---- 打包 ----
-    def pack(self):
+    # ---- 輸出 ----
+    def export_game(self, dest=None, plan=None):
+        """輸出精靈（輸出方式 → 譯文語言 → 字型 → 輸出位置），再在背景打包、產生借字字型並輸出。
+
+        plan 有給就跳過精靈（測試用；格式見 ExportWizard.plan）。原遊戲資料夾完全不動。
+        """
         if not self.save():
             return None
-        return self.run_task("打包輸出", lambda step: build(self.project, step), self.show_build_result)
-
-    def show_build_result(self, result):
-        out, problems = result
-        box = QMessageBox(QMessageBox.Warning if problems else QMessageBox.Information,
-                          "打包完成，但校驗有問題" if problems else "打包完成",
-                          (f"成品：{out}\n\n" + "\n".join(problems[:50])) if problems
-                          else f"校驗通過。\n成品：{out}\n\n按「輸出完整遊戲」可另存一份可直接執行的漢化版（原遊戲不動）。", parent=self)
-        font_btn = box.addButton("產生借字字型…", QMessageBox.ActionRole) if (out / CHARMAP_FILE).exists() else None
-        if font_btn:
-            box.setInformativeText("這次的譯文用了借字表：遊戲要搭配借字字型才會顯示正確的中文，請按「產生借字字型」。")
-        export_btn = box.addButton("輸出完整遊戲…", QMessageBox.AcceptRole)
-        box.addButton("只要補丁檔", QMessageBox.RejectRole)
-        box.setDefaultButton(export_btn)
-        box.exec()
-        if font_btn and box.clickedButton() is font_btn:
-            self.make_font()
-        elif box.clickedButton() is export_btn:
-            self.export_game()
-
-    FONT_INSTALL = "\n".join([  # 隨借字字型附給玩家的安裝說明
-        "漢化字型安裝說明", "",
-        "這個漢化版要用專用字型「{family}」才能正確顯示中文，請在第一次開遊戲前安裝：", "",
-        "1. 對「{file}」按右鍵選「安裝」（或雙擊開啟後按「安裝」），不需要系統管理員權限。",
-        "   想讓這台電腦所有帳號都能用，選「為所有使用者安裝」。",
-        "2. 安裝後再開遊戲；遊戲已開著的話請關掉重開。", "",
-        "不想用時，到「設定 → 個人化 → 字型」找到「{family}」解除安裝即可。",
-        "字型授權見同資料夾的 OFL.txt（若有附）。", ""])
-
-    def make_font(self, src=None, family=None, index=0):
-        """借字字型：把中文字形放到借字表的借用碼位，存在專案的 font/（不放進遊戲封包，玩家要另外安裝）。
-
-        底字型預設用內建的 Noto Sans CJK（思源黑體，SIL OFL，可交付），依譯文語言選繁 / 簡；
-        也可以自己選字型檔，不是開放授權的會提醒不能交付。
-        """
-        from galtl.tools import fontgen
-        p = self.project
-        cmap_path = p.root / "out" / CHARMAP_FILE
-        if not cmap_path.exists():
-            QMessageBox.information(self, "產生借字字型", "這次打包沒有用到借字表，不需要借字字型。")
-            return None
-        base = fontgen.bundled_font(p.options.get(LANG_KEY, "zh-Hant"))
-        if src is None:
-            pick = None
-            if base:
-                box = QMessageBox(QMessageBox.Question, "產生借字字型",
-                                  "用哪個字型當底？\n\n建議用內建的思源黑體（Noto Sans CJK，SIL OFL 開放授權），"
-                                  "可以放進交付的成品；會依專案的譯文語言用繁體或簡體字形。", parent=self)
-                builtin = box.addButton("用內建思源黑體（建議）", QMessageBox.AcceptRole)
-                pick = box.addButton("自行選擇字型檔…", QMessageBox.ActionRole)
-                box.addButton("取消", QMessageBox.RejectRole)
-                box.setDefaultButton(builtin)
-                box.exec()
-                if box.clickedButton() is builtin:
-                    src, index = base
-                elif box.clickedButton() is not pick:
-                    return None
-            if src is None:
-                src, _ = QFileDialog.getOpenFileName(
-                    self, "選擇中文字型檔（要有譯文用到的字）" + ("" if base else "：這個版本沒有內附底字型"), "",
-                    "字型 (*.ttf *.otf *.ttc);;所有檔案 (*)")
-                if not src:
-                    return None
-                warn = fontgen.license_warning(src)
-                if warn and QMessageBox.question(self, "字型授權", warn + "\n\n仍要用這個字型嗎？") != QMessageBox.Yes:
-                    return None
-        if family is None:
-            family, ok = QInputDialog.getText(
-                self, "遊戲用字型名稱", "產生的字型要叫什麼名字（遊戲設定裡選的字型名，請只用英數字）：",
-                text=p.options.get(FONT_KEY) or "GalTL Gothic")  # 只用英數：非日文 Windows 才對得到字型名
-            if not ok or not family.strip():
+        if plan is None:
+            from .export import ExportWizard
+            wiz = ExportWizard(self.project, compat_tool.available(engine.get(self.project.engine)), self)
+            if dest:
+                wiz.dest_touched = True
+                wiz.dest.setText(str(dest))
+            if wiz.exec() != QDialog.Accepted:
                 return None
-        family = family.strip()
-        bundled = base is not None and Path(src) == base[0]
+            plan = wiz.plan()
+        return self.run_export(plan)
 
-        def run(step):
-            step("產生借字字型中…", None)
-            dest, missing = make_borrow_font(cmap_path, p.root / "font", family, src, index, bundled)
-            (dest.parent / "安裝說明.txt").write_text(self.FONT_INSTALL.format(file=dest.name, family=family),
-                                                   encoding="utf-8-sig")
-            return dest, missing
-
-        def done(result):
-            dest, missing = result
-            renamed = p.options.get(FONT_KEY) != family
-            p.options[FONT_KEY] = family  # 專案設定的「遊戲用字型名稱」，打包時交給引擎
-            self.engine = engine.get(p.engine)(p.options)
-            self.mark_dirty()
-            self.save()
-            msg = (f"已產生「{family}」：\n{dest}\n\n玩家需要先安裝這個字型（雙擊字型檔 →「安裝」）才會正確顯示中文。"
-                   "交付時請把這個 font 資料夾（字型、OFL.txt、安裝說明.txt）一起附上。"
-                   f"\n已把專案設定的「遊戲用字型名稱」設為「{family}」：支援的引擎打包時會把遊戲字型換成它"
-                   + ("，請再按一次「打包輸出」。" if renamed else "。"))
-            if missing:
-                msg += f"\n\n這個字型缺少 {len(missing)} 個字，遊戲裡會顯示成借用字：\n" + "".join(missing[:200])
-            box = QMessageBox(QMessageBox.Warning if missing else QMessageBox.Information, "借字字型", msg, parent=self)
-            open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
-            box.addButton("關閉", QMessageBox.RejectRole)
-            box.exec()
-            if box.clickedButton() is open_btn:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest.parent)))
-
-        return self.run_task("產生借字字型", run, done)
-
-    def ask_fonts(self, compat, langs, src, idiom) -> bool:
-        """選每個語言的字型，並用字型檔檢查該語言（含自動轉換的另一種中文）全部譯文有沒有缺字。取消回傳 False。"""
-        texts = [e.target for e in self.project.entries if e.target]
-        while True:
-            dlg = FontDialog(self, langs, self.project.options.get(FONT_KEY, ""))
-            if dlg.exec() != QDialog.Accepted:
-                return False
-            chosen = dlg.chosen()
-            gaps = []
-            for lang, (family, path, _files) in chosen.items():
-                if path is None:  # 只有名稱（系統字型）：查不了
-                    continue
-                lines = texts if lang == src else [zhconv.convert(t, src, lang, idiom) for t in texts]
-                try:
-                    miss = compat_tool.missing_chars(path, lines)
-                except Exception:  # shortcut: 字型檔讀不了就不檢查，元件載入時照樣會試；有人回報再改成擋下
-                    continue
-                if miss:
-                    top = sorted(miss.items(), key=lambda kv: -kv[1])
-                    gaps.append(f"{LANGS.get(lang, lang)}（{family}）缺 {len(miss)} 個字："
-                                + "、".join(f"{c}（{n} 句）" for c, n in top[:20]) + ("…" if len(top) > 20 else ""))
-            if gaps and QMessageBox.question(
-                    self, "字型缺字", "\n\n".join(gaps) + "\n\n缺的字在遊戲裡會顯示成空白方框。\n"
-                    "選「是」照樣輸出，選「否」回去換字型。") != QMessageBox.Yes:
-                continue
-            compat["fonts"] = {lang: family for lang, (family, _p, _f) in chosen.items()}
-            compat["font_files"] = {lang: files for lang, (_fam, _p, files) in chosen.items() if files}
-            return True
-
-    @staticmethod
-    def _multi_note(compat) -> str:
-        """繁簡雙語輸出的完成說明：兩個啟動檔、另一種中文是自動轉換的、圖示有沒有換成。"""
-        suf = compat_tool.SUFFIX
-        note = ("雙擊「*_" + suf["zh-Hant"] + "」是繁體中文、「*_" + suf["zh-Hans"] + "」是簡體中文，原版執行檔照舊是日文。"
-                f"\n{LANGS[compat['converted']]}是由{LANGS[compat['src']]}譯文自動轉換的，交付前請抽查。")
-        if compat.get("icon_failed"):
-            note += f"\n\n提醒：沒能把遊戲圖示套到 {', '.join(compat['icon_failed'])}（遊戲主程式沒有圖示或讀不到），啟動檔照常可用。"
-        return note
-
-    def ask_text_lang(self) -> str | None:
-        """問「這份譯文是繁體還是簡體」，預設值依譯文用字自動偵測；選定後同步到專案的 target_lang。"""
-        p = self.project
-        guess, hant, hans = zhconv.detect(e.target for e in p.entries if e.target)
-        current = p.options.get(LANG_KEY, zhconv.HANT)
-        default = guess or current
-        found = (f"自動偵測：只屬繁體的字 {hant:,} 個、只屬簡體的字 {hans:,} 個，判斷是{LANGS[guess]}。"
-                 if guess else "自動偵測：分不出繁簡（譯文太少或兩邊一樣多），先用專案設定。")
-        items = [LANGS[zhconv.HANT], LANGS[zhconv.HANS]]
-        choice, ok = QInputDialog.getItem(self, "譯文語言", f"這份譯文是繁體還是簡體？\n{found}",
-                                          items, items.index(LANGS[default]), False)
-        if not ok:
-            return None
-        lang = next(k for k, v in LANGS.items() if v == choice)
-        if lang != p.options.get(LANG_KEY):  # 沒設過也寫入
-            p.options[LANG_KEY] = lang
-            self.engine = engine.get(p.engine)(p.options)
-            self.preview.set_language(lang)
-            self.mark_dirty()
-        return lang
-
-    def ask_idiom(self, src: str, dst: str) -> bool | None:
-        """另一種中文要不要連用語一起換（軟體↔软件），或只換字形。"""
-        ans = QMessageBox.question(
-            self, "簡繁轉換",
-            f"{LANGS[dst]}會由{LANGS[src]}譯文自動轉換（OpenCC，只轉文字、不動控制碼，專案裡的譯文不變）。\n\n"
-            "要連用語一起換嗎？例如「軟體 ↔ 软件」、「滑鼠 ↔ 鼠标」。\n"
-            "按「是」連用語一起換（建議），按「否」只換字形、用詞維持原樣。",
-            QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes)
-        return None if ans == QMessageBox.Cancel else ans == QMessageBox.Yes
-
-    def export_game(self, dest=None):
-        """另選資料夾輸出一份可直接執行的漢化版遊戲；原遊戲資料夾完全不動。
-
-        免轉區・繁簡雙語一次輸出繁體與簡體（另一種由譯文自動轉換）；其他方式選一個輸出語言。
-        """
+    def run_export(self, plan):
+        from .export import ExportDone, how_to_play
         p = self.project
         cls = engine.get(p.engine)
         ex = p.options.get(EXCLUDE_KEY, cls.export_exclude)
         exclude = [ex] if isinstance(ex, str) else list(ex)  # 表單裡沒加 [""] 時會存成字串
-        if not self.save():
-            return None
-        outs = [p.root / "out" / r for r in game_outputs(p.root / "out", cls.out_extras)]
-        if not outs:
-            QMessageBox.warning(self, "輸出完整遊戲", "還沒有打包成品（或上次打包失敗），請先按「打包輸出」。")
-            return None
-        compat = None
-        if compat_tool.available(cls):  # Windows 版且引擎支援：可輸出不需 Locale Emulator 的版本
-            modes = [COMPAT_MULTI, COMPAT_SINGLE, COMPAT_OFF]
-            choice, ok = QInputDialog.getItem(self, "輸出完整遊戲", COMPAT_HELP, modes, 0, False)
-            if not ok:
+        mode, src, langs, idiom, dest = plan["mode"], plan["src"], plan["langs"], plan["idiom"], Path(plan["dest"])
+        if src != p.options.get(LANG_KEY):  # 譯文語言（精靈自動偵測或使用者改的）記進專案
+            p.options[LANG_KEY] = src
+            self.engine = cls(p.options)
+            self.preview.set_language(src)
+            self.mark_dirty()
+            if not self.save():
                 return None
-            if choice != COMPAT_OFF:
-                compat = {"engine": cls, "mode": "multi" if choice == COMPAT_MULTI else "single",
-                          "fonts": dict.fromkeys(LANGS, p.options.get(FONT_KEY, ""))}
-        # 在寫入 target_lang 之前取：只是補寫語言設定不算譯文有改
-        edited = max(f.stat().st_mtime for f in [p.root / "project.json", *(p.root / "text").glob("*")])
-        old_lang = p.options.get(LANG_KEY, zhconv.HANT)
-        src = self.ask_text_lang()
-        if src is None:
-            return None
-        if compat and compat["mode"] == "multi":
-            langs = list(LANGS)
-        else:
-            items = list(LANGS.values())
-            choice, ok = QInputDialog.getItem(self, "輸出語言", "要輸出哪一種中文？和譯文不同時會自動轉換。",
-                                              items, items.index(LANGS[src]), False)
-            if not ok:
-                return None
-            langs = [next(k for k, v in LANGS.items() if v == choice)]
         other = next((lang for lang in langs if lang != src), None)
-        idiom = True
-        if other and (idiom := self.ask_idiom(src, other)) is None:
-            return None
-        if compat and not self.ask_fonts(compat, langs, src, idiom):
-            return None
-        # 免轉區需要的引擎選項（例如 KiriKiri 的 locale_free）：成品不是這樣打包的就代為開啟、輸出前重新打包
-        need = {k: v for k, v in (getattr(cls, "compat_options", {}) if compat else {}).items()
-                if str(p.options.get(k)).lower() != str(v).lower()}
-        if need:
-            if QMessageBox.question(
-                    self, "免轉區需要重新打包",
-                    "免轉區輸出需要開啟引擎選項：" + "、".join(f"{k} = {v}" for k, v in need.items())
-                    + "\n\n要現在開啟，並在輸出前自動重新打包嗎？") != QMessageBox.Yes:
-                return None
-            p.options.update(need)
-        if not self.save():
-            return None
-        rebuild = bool(need) or src != old_lang  # 譯文語言改了：成品要用新的語言設定重打
-        if src in langs and not rebuild and edited > max(f.stat().st_mtime for f in outs) and QMessageBox.question(
-                self, "譯文比成品新", "上次打包後譯文或專案設定有修改，成品不是最新的。\n\n仍要用舊的成品輸出嗎？"
-                "（選「否」後請先按「打包輸出」）") != QMessageBox.Yes:
-            return None
-        if dest is None:
-            dest = QFileDialog.getExistingDirectory(self, "選擇輸出位置（建議空資料夾）")
-            if not dest:
-                return None
-        dest = Path(dest)
-        if dest.is_dir() and any(dest.iterdir()) and QMessageBox.question(
-                self, "輸出位置不是空的",
-                f"{dest}\n裡面已經有檔案。同名檔案會被覆蓋，其他檔案保留不動（不會刪除任何檔案）。\n\n"
-                "建議改選一個空資料夾。仍要輸出到這裡嗎？") != QMessageBox.Yes:
-            return None
-        if compat:
-            compat.update(src=src, converted=other)
+        compat = None
+        if mode in ("multi", "single"):
+            compat = {"engine": cls, "mode": mode, "src": src, "converted": other,
+                      "fonts": plan.get("fonts") or dict.fromkeys(langs, p.options.get(FONT_KEY, "")),
+                      "font_files": plan.get("font_files") or {}}
+        extra = dict(getattr(cls, "compat_options", {})) if compat else {}  # 免轉區需要的引擎選項：只用在這次打包
+        had_font = bool(p.options.get(FONT_KEY))
 
         def run(step):
-            if rebuild and src in langs:
-                build(p, step)
-            built = {lang: build_lang(p, lang, step, idiom) for lang in langs if lang != src}
-            out = {lang: built.get(lang, p.root / "out") for lang in langs}
-            return export_game(Path(p.game_dir), out if compat else out[langs[0]], dest, exclude, step,
-                               cls.out_extras, compat)
-
-        def done(nbytes):
-            if compat and compat["mode"] == "multi":
-                note = "\n\n免轉區：繁體在 lang/zh-Hant/、簡體在 lang/zh-Hans/。" + self._multi_note(compat)
-            elif compat:
-                note = f"\n\n免轉區：成品在 lang/{langs[0]}/，雙擊原版執行檔就是{LANGS[langs[0]]}。"
+            problems, fonts, outs = [], {}, {}
+            for lang in langs:
+                def make():
+                    if lang == src:
+                        return build(p, step, extra)
+                    return build_lang(p, lang, step, idiom, extra), []
+                out, probs = make()
+                if not compat and (out / CHARMAP_FILE).is_file():  # 遊戲字型顯示不了部分中文：用借字字型
+                    if not p.options.get(FONT_KEY):  # 先定字型名再打包一次，支援的引擎會把遊戲字型換成它
+                        p.options[FONT_KEY] = DEFAULT_FONT_FAMILY
+                        out, probs = make()
+                    fonts[lang] = borrow_font(p, out, lang, step, plan.get("base"))
+                outs[lang] = out
+                problems += probs
+            if mode == "patch":
+                nbytes = export_patch(outs[langs[0]], dest, cls.out_extras, step)
             else:
-                note = ""
-            if other and not (compat and compat["mode"] == "multi"):
-                note += f"\n\n{LANGS[other]}是由{LANGS[src]}譯文自動轉換的，交付前請抽查。"
-            box = QMessageBox(QMessageBox.Information, "輸出完成",
-                              f"已輸出可直接執行的遊戲（{nbytes / 2**20:,.0f} MB）到：\n{dest}" + note
-                              + (f"\n\n略過：{', '.join(exclude)}（專案設定 {EXCLUDE_KEY}）" if exclude else ""),
-                              parent=self)
-            open_btn = box.addButton("開啟資料夾", QMessageBox.AcceptRole)
-            box.addButton("關閉", QMessageBox.RejectRole)
-            box.exec()
-            if box.clickedButton() is open_btn:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(dest)))
+                nbytes = export_game(Path(p.game_dir), outs if compat else outs[langs[0]], dest, exclude, step,
+                                     cls.out_extras, compat)
+            return nbytes, problems, fonts
+
+        def done(result):
+            nbytes, problems, fonts = result
+            if not had_font and p.options.get(FONT_KEY):
+                self.mark_dirty()  # 借字字型名記進專案，下次輸出沿用
+                self.save()
+            notes = [x for x in problems if "機翻待校" in x]
+            notes += [f"打包校驗發現問題：{x}" for x in problems if "機翻待校" not in x][:20]
+            if other:
+                notes.append(f"{LANGS[other]}是由{LANGS[src]}譯文自動轉換的，交付前請抽查幾段。")
+            for lang, made in fonts.items():
+                if made and made[1]:
+                    chars = "".join(made[1][:40]) + ("…" if len(made[1]) > 40 else "")
+                    notes.append(f"借字字型缺少 {len(made[1])} 個字（{LANGS[lang]}），遊戲裡會顯示成借用的字：{chars}")
+            if compat and compat.get("icon_failed"):
+                icons = "、".join(compat["icon_failed"])
+                notes.append(f"沒能把遊戲圖示套到 {icons}（遊戲主程式沒有圖示或讀不到），啟動檔照常可用。")
+            if exclude and mode != "patch":
+                notes.append(f"依專案設定略過了：{'、'.join(exclude)}")
+            how = how_to_play(mode, Path(p.game_dir), langs, any(fonts.values()))
+            self.statusBar().showMessage(f"已輸出到 {dest}（{nbytes / 2**20:,.0f} MB）", 8000)
+            ExportDone(dest, how, notes, self).exec()
 
         return self.run_task(
             "輸出完整遊戲", run, done,
             cancel_text="取消",
             on_cancel=lambda: QMessageBox.information(
-                self, "已取消", f"已停止輸出。{dest} 裡已複製的檔案保留著，可以手動處理或重新輸出覆蓋。"))
+                self, "已取消", f"已停止輸出。\n{dest} 裡已複製好的檔案保留著，重新輸出時會覆蓋。"))
 
     def closeEvent(self, ev):
         if self.task and self.task.isRunning():

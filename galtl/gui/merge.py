@@ -17,7 +17,11 @@ from PySide6.QtWidgets import (
 from galtl import collab, settings
 from galtl.project import Project
 
-from .app import STATUS_TEXT, Task
+from .app import STATUS_TEXT, Task, fail_text
+from .manual import show_help
+
+SOURCE_HINT = ("譯文包請選 .galtr 檔；組員的專案請選含 project.json 的資料夾；漢化版遊戲請選遊戲資料夾，"
+               "而且要是同一款遊戲。")
 
 STRATEGIES = [("優先已校對", "reviewed"), ("優先最新", "newest")]
 
@@ -114,7 +118,10 @@ class MergeDialog(QDialog):
         self.later_btn.clicked.connect(self.accept)
         close = QPushButton("關閉")
         close.clicked.connect(self.reject)
+        help_btn = QPushButton("說明")
+        help_btn.clicked.connect(lambda: show_help(self, "collab"))
         bottom = QHBoxLayout()
+        bottom.addWidget(help_btn)
         bottom.addStretch()
         for b in (self.later_btn, self.apply_btn, close):
             bottom.addWidget(b)
@@ -176,7 +183,7 @@ class MergeDialog(QDialog):
             try:
                 self.add_source(fn())
             except Exception as err:
-                QMessageBox.critical(self, "無法讀取來源", f"{type(err).__name__}: {err}")
+                QMessageBox.critical(self, "無法讀取來源", fail_text("讀取來源", f"{type(err).__name__}: {err}", SOURCE_HINT))
             return None
         dlg = QProgressDialog("解包並抽取漢化版遊戲的文字中…\n\n這個步驟不能中途停止。可以先關掉這個視窗，"
                               "讀完會自動加入來源清單。", "隱藏視窗", 0, 0, self)
@@ -185,7 +192,7 @@ class MergeDialog(QDialog):
         dlg.setMinimumDuration(0)
         self.task = Task(lambda _step: fn(), self)
         self.task.done.connect(self.add_source)
-        self.task.failed.connect(lambda msg: QMessageBox.critical(self, "無法讀取來源", msg))
+        self.task.failed.connect(lambda msg: QMessageBox.critical(self, "無法讀取來源", fail_text("讀取來源", msg, SOURCE_HINT)))
         self.task.finished.connect(dlg.close)
         self.task.start()
         dlg.show()

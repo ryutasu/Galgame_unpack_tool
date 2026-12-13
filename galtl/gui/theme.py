@@ -70,7 +70,7 @@ QTableView::item:selected {{ background: {RAISED}; }}
 QHeaderView::section {{ background: {PANEL}; color: {MUTED}; border: none; border-bottom: 1px solid {LINE};
                         padding: 6px 8px; }}
 QTableCornerButton::section {{ background: {PANEL}; border: none; }}
-QLineEdit, QSpinBox, QComboBox, QFontComboBox, QPlainTextEdit {{
+QLineEdit, QSpinBox, QComboBox, QFontComboBox, QPlainTextEdit, QTextBrowser {{
     background: {RAISED}; border: 1px solid {LINE}; border-radius: 6px; padding: 5px 8px;
     selection-background-color: {SAKURA_DEEP}; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QFontComboBox:focus, QPlainTextEdit:focus {{ border-color: {SAKURA}; }}

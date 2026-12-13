@@ -116,7 +116,7 @@ QLIE 只讀 GameData 下固定的封包，沒有追加補丁包或散檔覆蓋�
    out/GameData/data7.pack         預設設定（字型名）
    out/galtl_charmap.json          借字表
    ```
-4. 產生借字字型。視窗版按「產生借字字型…」預設用內建的 Noto Sans CJK（思源黑體，SIL OFL；
+4. 產生借字字型。視窗版在「輸出完整遊戲」選一般版或補丁時自動產生，預設用內建的 Noto Sans CJK（思源黑體，SIL OFL；
    繁中用 TC、簡中用 SC 字形，完整 CJK 版所以沒翻的日文也不缺字），產生的字型改了名字，符合 OFL 對修改版的規定，
    旁邊附 `OFL.txt` 與 `安裝說明.txt`。命令列：
    ```
