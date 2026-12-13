@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 M64 = (1 << 64) - 1
-MARK = b"GALTL-PATCHED\0"  # write_pack 有替換檔案時寫在索引前，見 Pack.patched
+MARK = b"GALTL-PATCHED\0"  # v0.1.4 以前 write_pack 寫在索引前的成品標記；現在改放 galtl_patched.json，只用來認舊成品
 MAX_PIXELS = 8192 * 8192
 
 
@@ -309,8 +309,6 @@ def write_pack(src: Pack, replace: dict[str, bytes], out: Path) -> None:
         e.offset = len(body)
         body += blob
     index = bytearray()
-    if replace:
-        body += MARK  # 資料區與索引之間的標記：遊戲不讀，unpack 據此認出本工具的成品
     for e, pos in zip(entries, src.index_pos):
         # 名字原樣搬加密後的位元組（名長沒變）
         n, = struct.unpack_from("<H", src.data, pos)
@@ -321,6 +319,36 @@ def write_pack(src: Pack, replace: dict[str, bytes], out: Path) -> None:
     body += bytes(src.data[src.index_end:-0x1C])  # key 區
     body += src.version + struct.pack("<IQ", len(entries), index_offset)
     Path(out).write_bytes(body)
+
+
+def exe_problems(src: Pack, new: Path) -> list[str]:
+    """照 exe 讀 FilePackVer3.0 的方式檢查重建的封包（三款 exe 靜態確認同一套邏輯，見 docs/locale-qlie.md）：
+
+    exe 從檔尾讀 0x440 位元組：最後 0x1C 是版本字串＋檔案數＋索引偏移；前面 0x100 位元組雜湊成 ArcKey；
+    開頭 0x20 位元組用 ArcKey 解開要等於固定字串；再往前是 HashVer 檔名表（長度記在其後）。
+    接著跳到索引偏移讀「檔案數」筆索引，各檔照索引裡的偏移讀；CRCCheck=1 時 16 MB 以下的檔驗索引雜湊。
+    exe 不檢查檔案總長或索引後面接什麼，所以只要這些都對就讀得到。
+    """
+    q = Pack(new, None, src.game_key)  # 只看結構，不解內容
+    try:
+        out = []
+        tail_len = len(src.data) - src.index_end  # HashVer 表＋0x440
+        if bytes(q.data[-tail_len:-0x1C]) != bytes(src.data[src.index_end:-0x1C]):
+            out.append("檔尾 key 區（HashVer 表、ArcKey、驗證字串）和原檔不同")
+        if q.version != src.version or len(q.entries) != len(src.entries):
+            out.append("檔尾版本或檔案數和原檔不同")
+        if q.index_end != len(q.data) - tail_len:
+            out.append("索引結尾沒有接上 key 區")
+        if [e.raw_name for e in q.entries] != [e.raw_name for e in src.entries]:
+            out.append("索引檔名和原檔不同")
+        for e in q.entries:
+            if e.offset + e.size > q.index_offset:
+                out.append(f"{e.name}：資料超出資料區")
+            elif arc_hash(q.raw(e)) != e.hash:
+                out.append(f"{e.name}：索引雜湊不符（CRCCheck=1 時遊戲會報錯）")
+        return out
+    finally:
+        q.close()
 
 
 def _chunk(tag: bytes, body: bytes) -> bytes:
