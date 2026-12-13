@@ -109,7 +109,7 @@ Windows 版的「輸出完整遊戲」對支援的引擎（BGI、QLIE、KiriKiri
 可選只換字形 t2s/s2t），以該語言的設定各自寫回、打包（專案裡的譯文不變，轉換的成品在專案的 `lang/<語言>/`）。
 單一語言與一般模式可選輸出語言，和譯文不同時同樣自動轉換。
 免轉區時原版檔案不覆蓋，成品放 `lang/<語言>/`，並自動放入元件、ini、啟動檔與 `fonts/`（內建圓體 GalTL Rounded）。
-字型沿用專案設定的「遊戲用字型名稱」（空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
+字型用輸出精靈「字型」步驟選的字型（預設是專案設定的 `font_name`；空白 = 依語言用 GalTL Rounded TC/SC）。日文用 `?=`：
 MS Gothic 屬於 Windows 的「日文補充字型」，只有加了日文語言的 Windows 才有，繁中、簡中 Windows 預設沒有，
 所以有就照用原版字型，沒有才換 GalTL Rounded J。專案 `font/` 裡的字型檔
 （借字字型或自備字型）會放到 `lang/<語言>/fonts/` 私有載入，玩家不必安裝。實作在 `galtl/tools/compat.py`。

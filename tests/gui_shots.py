@@ -1,5 +1,9 @@
 """用假資料開主視窗、照預設版面截圖：python tests/gui_shots.py out.png
 
+README 用的截圖（主畫面、輸出精靈第一步、使用說明）：
+    QT_QPA_PLATFORM=offscreen:configfile=screen.json python tests/gui_shots.py --readme docs/images
+（screen.json 設一個 1920×1080 的螢幕，主視窗才會用大螢幕的預設版面）
+
 不設任何尺寸，視窗大小、分隔、字級全由 MainWindow 依螢幕自動選的預設版面決定。
 Linux 可用 QT_QPA_PLATFORM=offscreen:configfile=screen.json 模擬各解析度與系統縮放（dpr）。
 CI 的「介面截圖」workflow 在 Windows 上用它比對改動前後。
@@ -73,10 +77,38 @@ def main():
         w.resize(*map(int, os.environ["SHOT_SIZE"].split("x")))
     w.show()
     w.table.selectRow(2)
+    if sys.argv[1] == "--readme":
+        return readme_shots(app, w, Path(sys.argv[2]))
     out = sys.argv[1]
     QTimer.singleShot(600, lambda: (w.grab().save(out), print(out, getattr(w, "layout", ["舊版"])[0], w.size().toTuple(), w.text_pt),
                                     w.setWindowModified(False), app.quit()))
     app.exec()
+
+
+def readme_shots(app, w, folder: Path):
+    """全部是假資料（玩具引擎、漸層背景、自寫台詞），不含任何遊戲內容。"""
+    from galtl.gui.export import ExportWizard
+    from galtl.gui.manual import show_help
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def grab(widget, name):
+        widget.show()
+        for _ in range(5):
+            app.processEvents()
+        widget.grab().save(str(folder / name))
+        print(folder / name)
+
+    import time
+    end = time.time() + 3  # 等預覽圖在背景載入完
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.02)
+    grab(w, "main.png")
+    wiz = ExportWizard(w.project, True, w)  # 支援免轉區時的預設畫面
+    grab(wiz, "export_wizard.png")
+    wiz.close()
+    grab(show_help(w, "export"), "manual.png")
+    w.setWindowModified(False)
 
 
 if __name__ == "__main__":
