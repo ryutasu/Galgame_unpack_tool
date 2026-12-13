@@ -1081,7 +1081,17 @@ static BOOL cb_strings(HWND h)
     LONG st;
     if (!GetClassNameW(h, cls, 16) || lstrcmpiW(cls, L"ComboBox")) return FALSE;
     st = GetWindowLongW(h, GWL_STYLE);
-    return !(st & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) || (st & CBS_HASSTRINGS);  /* 否則 lParam 是項目資料 */
+    if ((st & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) && !(st & CBS_HASSTRINGS)) return FALSE;  /* lParam 是項目資料 */
+    if (!IsWindowUnicode(h)) {
+        /* ANSI 視窗建的選單以系統 ACP 存字串，日文送不進去：用 W 版重設同一個視窗程序，改成 Unicode 視窗（選單與清單都改） */
+        COMBOBOXINFO ci;
+        ci.cbSize = sizeof ci;
+        SetWindowLongPtrW(h, GWLP_WNDPROC, GetWindowLongPtrW(h, GWLP_WNDPROC));
+        if (GetComboBoxInfo(h, &ci) && ci.hwndList && !IsWindowUnicode(ci.hwndList))
+            SetWindowLongPtrW(ci.hwndList, GWLP_WNDPROC, GetWindowLongPtrW(ci.hwndList, GWLP_WNDPROC));
+        logw(L"combobox unicode: %d", IsWindowUnicode(h));
+    }
+    return TRUE;
 }
 
 static LRESULT WINAPI h_SendMessageA(HWND h, UINT m, WPARAM wp, LPARAM lp)
